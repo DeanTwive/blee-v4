@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
@@ -36,6 +37,15 @@ class _StravaRunMapState extends State<StravaRunMap> with SingleTickerProviderSt
 
   // Default fallback location (Manila / Bonifacio Global City running track)
   static const LatLng _defaultCenter = LatLng(14.5507, 121.0494);
+  static const Distance _distanceCalc = Distance();
+
+  // Cached route geometry — recomputed only when breadcrumbs change
+  List<List<LatLng>> _cachedSegments = const [];
+  List<LatLng> _cachedPoints = const [];
+  LatLngBounds? _cachedBounds;
+  bool _hasSensibleBounds = false;
+  List<BreadcrumbPoint>? _lastBreadcrumbs;
+  int _lastBreadcrumbsLength = -1;
 
   @override
   void initState() {
@@ -45,29 +55,57 @@ class _StravaRunMapState extends State<StravaRunMap> with SingleTickerProviderSt
       vsync: this,
       duration: const Duration(milliseconds: 1400),
     );
-    if (widget.showLivePuck && widget.isInteractive) {
-      _pulseController.repeat(reverse: true);
+    _recomputeRouteCache();
+
+    // Only center map on live runner coordinate when tracking live;
+    // do not override initialCameraFit on post-run summary maps.
+    if (widget.showLivePuck) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        try {
+          _mapController.move(_currentCenter, 16.0);
+        } catch (e) {
+          if (kDebugMode) {
+            debugPrint('[StravaRunMap] Initial camera move deferred: $e');
+          }
+        }
+      });
     }
-    // Center map on runner's actual coordinate as soon as canvas is ready
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      try {
-        _mapController.move(_currentCenter, 16.0);
-      } catch (_) {}
-    });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncPulseAnimation();
   }
 
   @override
   void didUpdateWidget(StravaRunMap oldWidget) {
     super.didUpdateWidget(oldWidget);
-    // Smoothly pan camera whenever runner's coordinates update
-    final lat = widget.currentLatitude ?? (widget.breadcrumbs.isNotEmpty ? widget.breadcrumbs.last.latitude : null);
-    final lng = widget.currentLongitude ?? (widget.breadcrumbs.isNotEmpty ? widget.breadcrumbs.last.longitude : null);
-    final oldLat = oldWidget.currentLatitude ?? (oldWidget.breadcrumbs.isNotEmpty ? oldWidget.breadcrumbs.last.latitude : null);
-    final oldLng = oldWidget.currentLongitude ?? (oldWidget.breadcrumbs.isNotEmpty ? oldWidget.breadcrumbs.last.longitude : null);
+
+    if (!identical(widget.breadcrumbs, _lastBreadcrumbs) ||
+        widget.breadcrumbs.length != _lastBreadcrumbsLength) {
+      _recomputeRouteCache();
+    }
+
+    _syncPulseAnimation();
+
+    if (!widget.showLivePuck) return;
+
+    // Smoothly pan camera whenever runner's coordinates update during live tracking
+    final lat = widget.currentLatitude ??
+        (widget.breadcrumbs.isNotEmpty ? widget.breadcrumbs.last.latitude : null);
+    final lng = widget.currentLongitude ??
+        (widget.breadcrumbs.isNotEmpty ? widget.breadcrumbs.last.longitude : null);
+    final oldLat = oldWidget.currentLatitude ??
+        (oldWidget.breadcrumbs.isNotEmpty ? oldWidget.breadcrumbs.last.latitude : null);
+    final oldLng = oldWidget.currentLongitude ??
+        (oldWidget.breadcrumbs.isNotEmpty ? oldWidget.breadcrumbs.last.longitude : null);
 
     if (lat != null && lng != null) {
-      if (lat != oldLat || lng != oldLng || widget.breadcrumbs.length != oldWidget.breadcrumbs.length) {
+      if (lat != oldLat ||
+          lng != oldLng ||
+          widget.breadcrumbs.length != oldWidget.breadcrumbs.length) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
           try {
@@ -75,7 +113,11 @@ class _StravaRunMapState extends State<StravaRunMap> with SingleTickerProviderSt
               LatLng(lat, lng),
               _mapController.camera.zoom,
             );
-          } catch (_) {}
+          } catch (e) {
+            if (kDebugMode) {
+              debugPrint('[StravaRunMap] Live camera pan deferred: $e');
+            }
+          }
         });
       }
     }
@@ -88,34 +130,45 @@ class _StravaRunMapState extends State<StravaRunMap> with SingleTickerProviderSt
     super.dispose();
   }
 
-  LatLng get _currentCenter {
-    if (widget.currentLatitude != null && widget.currentLongitude != null) {
-      return LatLng(widget.currentLatitude!, widget.currentLongitude!);
-    }
-    if (widget.breadcrumbs.isNotEmpty) {
-      final valid = widget.breadcrumbs.where((p) => !p.isRejected).toList();
-      if (valid.isNotEmpty) {
-        final last = valid.last;
-        return LatLng(last.latitude, last.longitude);
+  void _syncPulseAnimation() {
+    final animationsDisabled = MediaQuery.disableAnimationsOf(context);
+    final shouldPulse =
+        widget.showLivePuck && widget.isInteractive && !animationsDisabled;
+    if (shouldPulse) {
+      if (!_pulseController.isAnimating) {
+        _pulseController.repeat(reverse: true);
+      }
+    } else {
+      if (_pulseController.isAnimating) {
+        _pulseController.stop();
       }
     }
-    return _defaultCenter;
   }
 
-  List<List<LatLng>> get _polylineSegments {
+  void _recomputeRouteCache() {
+    _lastBreadcrumbs = widget.breadcrumbs;
+    _lastBreadcrumbsLength = widget.breadcrumbs.length;
+
     final valid = widget.breadcrumbs.where((p) => !p.isRejected).toList();
-    if (valid.isEmpty) return const [];
+    if (valid.isEmpty) {
+      _cachedSegments = const [];
+      _cachedPoints = const [];
+      _cachedBounds = null;
+      _hasSensibleBounds = false;
+      return;
+    }
 
     final segments = <List<LatLng>>[];
-    var currentSegment = <LatLng>[LatLng(valid.first.latitude, valid.first.longitude)];
-    const distanceCalc = Distance();
+    var currentSegment = <LatLng>[
+      LatLng(valid.first.latitude, valid.first.longitude),
+    ];
 
     for (int i = 1; i < valid.length; i++) {
       final prev = valid[i - 1];
       final curr = valid[i];
       final prevLL = LatLng(prev.latitude, prev.longitude);
       final currLL = LatLng(curr.latitude, curr.longitude);
-      final distMeters = distanceCalc.as(LengthUnit.Meter, prevLL, currLL);
+      final distMeters = _distanceCalc.as(LengthUnit.Meter, prevLL, currLL);
 
       // If consecutive points are separated by an unnatural jump (> 300m), break segment
       if (distMeters > 300.0) {
@@ -131,22 +184,35 @@ class _StravaRunMapState extends State<StravaRunMap> with SingleTickerProviderSt
     if (currentSegment.length >= 2) {
       segments.add(currentSegment);
     }
-    return segments;
+
+    _cachedSegments = segments;
+    _cachedPoints = segments.isEmpty
+        ? valid.map((p) => LatLng(p.latitude, p.longitude)).toList()
+        : segments.expand((s) => s).toList();
+
+    if (_cachedSegments.isNotEmpty && _cachedPoints.isNotEmpty) {
+      final bounds = LatLngBounds.fromPoints(_cachedPoints);
+      _cachedBounds = bounds;
+      _hasSensibleBounds = (bounds.north - bounds.south).abs() < 1.0 &&
+          (bounds.east - bounds.west).abs() < 1.0;
+    } else {
+      _cachedBounds = null;
+      _hasSensibleBounds = false;
+    }
   }
 
-  List<LatLng> get _polylinePoints {
-    final segments = _polylineSegments;
-    if (segments.isEmpty) {
-      return widget.breadcrumbs
-          .where((p) => !p.isRejected)
-          .map((p) => LatLng(p.latitude, p.longitude))
-          .toList();
+  LatLng get _currentCenter {
+    if (widget.currentLatitude != null && widget.currentLongitude != null) {
+      return LatLng(widget.currentLatitude!, widget.currentLongitude!);
     }
-    return segments.expand((s) => s).toList();
+    if (_cachedPoints.isNotEmpty) {
+      return _cachedPoints.last;
+    }
+    return _defaultCenter;
   }
 
   List<Polyline> _buildPolylines(Color color, double strokeWidth) {
-    return _polylineSegments
+    return _cachedSegments
         .map((seg) => Polyline(
               points: seg,
               strokeWidth: strokeWidth,
@@ -159,20 +225,31 @@ class _StravaRunMapState extends State<StravaRunMap> with SingleTickerProviderSt
 
   void _recenter() {
     final center = _currentCenter;
-    _mapController.move(center, 16.5);
+    try {
+      _mapController.move(center, 16.5);
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('[StravaRunMap] Recenter deferred: $e');
+      }
+    }
     widget.onRecenter?.call();
   }
 
   void _fitRoute() {
-    final points = _polylinePoints;
-    if (points.length >= 2) {
-      final bounds = LatLngBounds.fromPoints(points);
-      _mapController.fitCamera(
-        CameraFit.bounds(
-          bounds: bounds,
-          padding: const EdgeInsets.all(40),
-        ),
-      );
+    final bounds = _cachedBounds;
+    if (bounds != null && _cachedPoints.length >= 2) {
+      try {
+        _mapController.fitCamera(
+          CameraFit.bounds(
+            bounds: bounds,
+            padding: const EdgeInsets.all(40),
+          ),
+        );
+      } catch (e) {
+        if (kDebugMode) {
+          debugPrint('[StravaRunMap] Fit route deferred: $e');
+        }
+      }
     } else {
       _recenter();
     }
@@ -180,15 +257,12 @@ class _StravaRunMapState extends State<StravaRunMap> with SingleTickerProviderSt
 
   @override
   Widget build(BuildContext context) {
-    final segments = _polylineSegments;
-    final points = _polylinePoints;
+    final segments = _cachedSegments;
+    final points = _cachedPoints;
+    final bounds = _cachedBounds;
     final currentPos = _currentCenter;
     final hasRoute = segments.isNotEmpty;
     final effectiveColor = widget.routeColor ?? AppColors.primary;
-    final LatLngBounds? bounds = hasRoute ? LatLngBounds.fromPoints(points) : null;
-    final isSensibleBounds = bounds != null &&
-        (bounds.north - bounds.south).abs() < 1.0 &&
-        (bounds.east - bounds.west).abs() < 1.0;
 
     return Stack(
       children: [
@@ -198,7 +272,7 @@ class _StravaRunMapState extends State<StravaRunMap> with SingleTickerProviderSt
           options: MapOptions(
             initialCenter: currentPos,
             initialZoom: 16.0,
-            initialCameraFit: (!widget.showLivePuck && isSensibleBounds)
+            initialCameraFit: (!widget.showLivePuck && _hasSensibleBounds && bounds != null)
                 ? CameraFit.bounds(
                     bounds: bounds,
                     padding: const EdgeInsets.all(36),
@@ -209,7 +283,7 @@ class _StravaRunMapState extends State<StravaRunMap> with SingleTickerProviderSt
             ),
           ),
           children: [
-            // Dark Mode Basemap (Clean OpenStreetMap tiles inverted to sleek dark theme, no watermarks)
+            // Dark Mode Basemap (Clean OpenStreetMap tiles inverted to sleek dark theme)
             TileLayer(
               urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
               userAgentPackageName: 'com.blee.blee',
@@ -283,12 +357,12 @@ class _StravaRunMapState extends State<StravaRunMap> with SingleTickerProviderSt
                     height: 32,
                     child: Container(
                       decoration: BoxDecoration(
-                        color: const Color(0xFFFF3366),
+                        color: AppColors.routeFinish,
                         shape: BoxShape.circle,
                         border: Border.all(color: Colors.white, width: 2),
                         boxShadow: [
                           BoxShadow(
-                            color: const Color(0xFFFF3366).withValues(alpha: 0.6),
+                            color: AppColors.routeFinish.withValues(alpha: 0.6),
                             blurRadius: 8,
                             spreadRadius: 2,
                           ),
@@ -459,8 +533,8 @@ class _MapActionButton extends StatelessWidget {
           onTap: onTap,
           borderRadius: BorderRadius.circular(AppSpacing.radiusFull),
           child: Container(
-            width: 44,
-            height: 44,
+            width: AppSpacing.minTouchTarget,
+            height: AppSpacing.minTouchTarget,
             decoration: BoxDecoration(
               color: AppColors.surfaceElevated.withValues(alpha: 0.92),
               shape: BoxShape.circle,

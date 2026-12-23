@@ -306,7 +306,11 @@ class RunSummaryEntity {
     if (map['imageBase64'] is String && (map['imageBase64'] as String).isNotEmpty) {
       try {
         decodedBytes = base64Decode(map['imageBase64'] as String);
-      } catch (_) {}
+      } catch (e) {
+        if (kDebugMode) {
+          debugPrint('[RunSummaryEntity] Failed to decode imageBase64: $e');
+        }
+      }
     }
 
     return RunSummaryEntity(
@@ -466,6 +470,7 @@ class TrackingState {
     bool? isAutoPaused,
     List<BreadcrumbPoint>? breadcrumbs,
     String? errorMessage,
+    bool clearError = false,
     Map<String, dynamic>? unfinishedRun,
     bool clearUnfinishedRun = false,
     double? lastKnownLatitude,
@@ -496,7 +501,7 @@ class TrackingState {
       gpsConfidence: gpsConfidence ?? this.gpsConfidence,
       isAutoPaused: isAutoPaused ?? this.isAutoPaused,
       breadcrumbs: breadcrumbs ?? this.breadcrumbs,
-      errorMessage: errorMessage,
+      errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
       unfinishedRun: clearUnfinishedRun ? null : (unfinishedRun ?? this.unfinishedRun),
       lastKnownLatitude: lastKnownLatitude ?? this.lastKnownLatitude,
       lastKnownLongitude: lastKnownLongitude ?? this.lastKnownLongitude,

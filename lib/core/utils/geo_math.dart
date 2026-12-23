@@ -13,6 +13,9 @@ abstract final class GeoMath {
     required double lat2,
     required double lng2,
   }) {
+    if (!lat1.isFinite || !lng1.isFinite || !lat2.isFinite || !lng2.isFinite) {
+      return 0.0;
+    }
     final dLat = _toRad(lat2 - lat1);
     final dLng = _toRad(lng2 - lng1);
     final a = math.sin(dLat / 2) * math.sin(dLat / 2) +
@@ -20,26 +23,28 @@ abstract final class GeoMath {
             math.cos(_toRad(lat2)) *
             math.sin(dLng / 2) *
             math.sin(dLng / 2);
-    final c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a));
+    final clampedA = a.clamp(0.0, 1.0);
+    final c = 2 * math.atan2(math.sqrt(clampedA), math.sqrt(1 - clampedA));
     return _earthRadiusMeters * c;
   }
 
-  /// Converts a duration in seconds to a formatted pace string "M:SS /km".
+  /// Converts a duration in seconds to a formatted pace string "M:SS".
   /// Returns "--:--" for zero or invalid inputs.
   static String formatPace(double paceSecondsPerKm) {
-    if (paceSecondsPerKm <= 0 ||
-        paceSecondsPerKm.isInfinite ||
-        paceSecondsPerKm.isNaN ||
+    if (!paceSecondsPerKm.isFinite ||
+        paceSecondsPerKm <= 0 ||
         paceSecondsPerKm >= 1800) {
       return '--:--';
     }
-    final minutes = (paceSecondsPerKm / 60).floor();
-    final seconds = (paceSecondsPerKm % 60).round();
+    final totalSec = paceSecondsPerKm.round();
+    final minutes = totalSec ~/ 60;
+    final seconds = totalSec % 60;
     return '$minutes:${seconds.toString().padLeft(2, '0')}';
   }
 
-  /// Formats elapsed seconds into "HH:MM:SS" display string.
+  /// Formats elapsed seconds into "MM:SS" or "HH:MM:SS" display string.
   static String formatDuration(int totalSeconds) {
+    if (totalSeconds <= 0) return '00:00';
     final h = totalSeconds ~/ 3600;
     final m = (totalSeconds % 3600) ~/ 60;
     final s = totalSeconds % 60;
@@ -135,8 +140,11 @@ abstract final class GeoMath {
     return '${lat.abs().toStringAsFixed(2)}°$latDir, ${lng.abs().toStringAsFixed(2)}°$lngDir';
   }
 
-  /// Validates that a coordinate pair is within legal GPS bounds.
+  /// Validates that a coordinate pair is finite, within legal GPS bounds,
+  /// and not Null Island (0.0, 0.0).
   static bool isValidCoordinate(double lat, double lng) {
+    if (!lat.isFinite || !lng.isFinite) return false;
+    if (lat == 0.0 && lng == 0.0) return false;
     return lat >= -90.0 && lat <= 90.0 && lng >= -180.0 && lng <= 180.0;
   }
 

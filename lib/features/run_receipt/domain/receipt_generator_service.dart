@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui';
 import 'package:flutter/foundation.dart';
 import '../../tracking/domain/run_summary_entity.dart';
@@ -23,14 +24,20 @@ class NormalizedRoute {
 /// Service for generating run receipt vector assets and measuring export performance.
 class ReceiptGeneratorService {
   /// Normalizes geographic breadcrumbs into 2D canvas coordinates fitting [width] x [height].
-  /// Preserves the real-world aspect ratio of the runner's path.
+  /// Preserves the real-world aspect ratio of the runner's path, filters non-finite
+  /// coordinates, and trims the first & last 10% of points on routes with >= 10 points
+  /// for start/end privacy fuzzing.
   static NormalizedRoute normalizeRoute(
     List<BreadcrumbPoint> breadcrumbs, {
     double width = 300.0,
     double height = 160.0,
     double padding = 20.0,
   }) {
-    if (breadcrumbs.isEmpty) {
+    final finitePoints = breadcrumbs
+        .where((p) => p.latitude.isFinite && p.longitude.isFinite)
+        .toList();
+
+    if (finitePoints.isEmpty) {
       return NormalizedRoute(
         points: const [],
         bounds: Rect.fromLTWH(0, 0, width, height),
@@ -39,7 +46,7 @@ class ReceiptGeneratorService {
       );
     }
 
-    if (breadcrumbs.length == 1) {
+    if (finitePoints.length == 1) {
       final center = Offset(width / 2, height / 2);
       return NormalizedRoute(
         points: [center],
@@ -49,12 +56,29 @@ class ReceiptGeneratorService {
       );
     }
 
-    double minLat = breadcrumbs.first.latitude;
-    double maxLat = breadcrumbs.first.latitude;
-    double minLng = breadcrumbs.first.longitude;
-    double maxLng = breadcrumbs.first.longitude;
+    // Privacy fuzzing: trim first & last 10% of points on routes with >= 10 points
+    // so home start/end locations are not exposed on shared receipts.
+    final List<BreadcrumbPoint> routePoints;
+    if (finitePoints.length >= 10) {
+      final trimCount = (finitePoints.length * 0.1).floor();
+      if (trimCount > 0 && finitePoints.length - (trimCount * 2) >= 2) {
+        routePoints = finitePoints.sublist(
+          trimCount,
+          finitePoints.length - trimCount,
+        );
+      } else {
+        routePoints = finitePoints;
+      }
+    } else {
+      routePoints = finitePoints;
+    }
 
-    for (final p in breadcrumbs) {
+    double minLat = routePoints.first.latitude;
+    double maxLat = routePoints.first.latitude;
+    double minLng = routePoints.first.longitude;
+    double maxLng = routePoints.first.longitude;
+
+    for (final p in routePoints) {
       if (p.latitude < minLat) minLat = p.latitude;
       if (p.latitude > maxLat) maxLat = p.latitude;
       if (p.longitude < minLng) minLng = p.longitude;
@@ -64,13 +88,13 @@ class ReceiptGeneratorService {
     final dLat = maxLat - minLat;
     final dLng = maxLng - minLng;
 
-    final availableWidth = width - (padding * 2);
-    final availableHeight = height - (padding * 2);
+    final availableWidth = math.max(1.0, width - (padding * 2));
+    final availableHeight = math.max(1.0, height - (padding * 2));
 
     if (dLat == 0 && dLng == 0) {
       final center = Offset(width / 2, height / 2);
       return NormalizedRoute(
-        points: List.filled(breadcrumbs.length, center),
+        points: List.filled(routePoints.length, center),
         bounds: Rect.fromLTWH(0, 0, width, height),
         width: width,
         height: height,
@@ -90,7 +114,7 @@ class ReceiptGeneratorService {
     final offsetY = padding + (availableHeight - contentHeight) / 2;
 
     final normalizedPoints = <Offset>[];
-    for (final p in breadcrumbs) {
+    for (final p in routePoints) {
       final x = offsetX + (p.longitude - minLng) * scale;
       final y = offsetY + (maxLat - p.latitude) * scale; // invert Y
       normalizedPoints.add(Offset(x, y));

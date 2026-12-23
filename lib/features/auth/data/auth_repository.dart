@@ -1,4 +1,6 @@
 import 'package:firebase_auth/firebase_auth.dart' as fb;
+import 'package:firebase_core/firebase_core.dart';
+import '../../../core/utils/crash_reporter.dart';
 import '../domain/user_entity.dart';
 
 abstract interface class IAuthRepository {
@@ -25,10 +27,16 @@ class FirebaseAuthRepository implements IAuthRepository {
 
   fb.FirebaseAuth? get _auth {
     if (_firebaseAuth != null) return _firebaseAuth;
+    if (Firebase.apps.isEmpty) return null;
     try {
       _firebaseAuth = fb.FirebaseAuth.instance;
       return _firebaseAuth;
-    } catch (_) {
+    } catch (e, st) {
+      AppCrashReporter.recordError(
+        e,
+        st,
+        reason: 'FirebaseAuthRepository._auth',
+      );
       return null;
     }
   }
@@ -71,8 +79,17 @@ class FirebaseAuthRepository implements IAuthRepository {
       return _mapFirebaseUser(user);
     } on fb.FirebaseAuthException catch (e) {
       throw AuthFailureException(_mapFirebaseError(e.code));
-    } catch (e) {
-      throw AuthFailureException(e.toString());
+    } on AuthFailureException {
+      rethrow;
+    } catch (e, st) {
+      AppCrashReporter.recordError(
+        e,
+        st,
+        reason: 'signInWithEmailAndPassword',
+      );
+      throw const AuthFailureException(
+        'Sign-in failed unexpectedly. Please try again.',
+      );
     }
   }
 
@@ -102,8 +119,17 @@ class FirebaseAuthRepository implements IAuthRepository {
       return _mapFirebaseUser(auth.currentUser ?? user);
     } on fb.FirebaseAuthException catch (e) {
       throw AuthFailureException(_mapFirebaseError(e.code));
-    } catch (e) {
-      throw AuthFailureException(e.toString());
+    } on AuthFailureException {
+      rethrow;
+    } catch (e, st) {
+      AppCrashReporter.recordError(
+        e,
+        st,
+        reason: 'signUpWithEmailAndPassword',
+      );
+      throw const AuthFailureException(
+        'Account creation failed unexpectedly. Please try again.',
+      );
     }
   }
 
@@ -122,14 +148,28 @@ class FirebaseAuthRepository implements IAuthRepository {
       return _mapFirebaseUser(user);
     } on fb.FirebaseAuthException catch (e) {
       throw AuthFailureException(_mapFirebaseError(e.code));
-    } catch (e) {
-      throw AuthFailureException(e.toString());
+    } on AuthFailureException {
+      rethrow;
+    } catch (e, st) {
+      AppCrashReporter.recordError(
+        e,
+        st,
+        reason: 'signInAnonymously',
+      );
+      throw const AuthFailureException(
+        'Guest sign-in failed unexpectedly. Please try again.',
+      );
     }
   }
 
   @override
   Future<void> signOut() async {
-    await _auth?.signOut();
+    try {
+      await _auth?.signOut();
+    } catch (e, st) {
+      AppCrashReporter.recordError(e, st, reason: 'signOut');
+      rethrow;
+    }
   }
 
   UserEntity _mapFirebaseUser(fb.User user) {
@@ -143,14 +183,23 @@ class FirebaseAuthRepository implements IAuthRepository {
 
   String _mapFirebaseError(String code) {
     return switch (code) {
-      'user-not-found' => 'No runner account found with this email.',
-      'wrong-password' => 'Incorrect password. Please try again.',
+      'user-not-found' ||
+      'wrong-password' ||
+      'invalid-credential' =>
+        'Invalid email or password.',
+      'user-disabled' =>
+        'This account has been disabled. Please contact support.',
+      'operation-not-allowed' =>
+        'This sign-in method is currently unavailable.',
       'email-already-in-use' => 'An account already exists with this email.',
       'invalid-email' => 'Please enter a valid email address.',
-      'weak-password' => 'Password is too weak. Please use at least 6 characters.',
-      'network-request-failed' => 'Network error. Please check your connection.',
-      'too-many-requests' => 'Too many attempts. Please try again in a few minutes.',
-      _ => 'Authentication failed ($code). Please try again.',
+      'weak-password' =>
+        'Password is too weak. Please use at least 8 characters.',
+      'network-request-failed' =>
+        'Network error. Please check your connection.',
+      'too-many-requests' =>
+        'Too many attempts. Please try again in a few minutes.',
+      _ => 'Authentication failed. Please try again.',
     };
   }
 }

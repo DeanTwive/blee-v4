@@ -1,7 +1,7 @@
 # 🐝 BLEE — Master Plan Overview
 ### *The Running Community That Moves You* · v4.0 Reference
 
-> **Source of Truth:** [`BLEE_MASTER_PLAN.md`](../BLEE_MASTER_PLAN.md) · [`BLEE_DEV_PLAN.md`](../BLEE_DEV_PLAN.md)  
+> **Source of Truth:** [`BLEE_MASTER_PLAN.md`](./BLEE_MASTER_PLAN.md) · [`BLEE_DEV_PLAN.md`](./BLEE_DEV_PLAN.md)  
 > **Philosophy:** Evidence-Gated Development. GPS Reliability First. Community Second. Monetization Third.  
 > Never advance to the next sprint until the current gate passes.
 

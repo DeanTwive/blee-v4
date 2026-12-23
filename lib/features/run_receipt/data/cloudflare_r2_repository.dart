@@ -14,7 +14,10 @@ abstract class ICloudflareR2Repository {
 class CloudflareR2Repository implements ICloudflareR2Repository {
   SupabaseClient? _supabase;
   static const String _bucket = 'blee-run-receipts';
-  static const String _publicCdnBase = 'https://receipts.blee.app';
+  static const String _publicCdnBase = String.fromEnvironment(
+    'R2_PUBLIC_CDN_BASE',
+    defaultValue: 'https://receipts.blee.run',
+  );
 
   CloudflareR2Repository({SupabaseClient? supabase}) : _supabase = supabase;
 
@@ -23,7 +26,14 @@ class CloudflareR2Repository implements ICloudflareR2Repository {
     try {
       _supabase = Supabase.instance.client;
       return _supabase;
-    } catch (_) {
+    } on AssertionError {
+      return null;
+    } catch (e, st) {
+      AppCrashReporter.recordError(
+        e,
+        st,
+        reason: 'cloudflare_r2_supabase_client_lookup',
+      );
       return null;
     }
   }
@@ -53,12 +63,13 @@ class CloudflareR2Repository implements ICloudflareR2Repository {
 
       final cdnUrl = '$_publicCdnBase/$path';
 
-      // Persist the receipt URL to Supabase runs table if row exists
+      // Persist the receipt URL to Supabase runs table scoped to the owner
       try {
         await client
             .from('runs')
             .update({'run_receipt_url': cdnUrl})
-            .eq('id', runId);
+            .eq('id', runId)
+            .eq('user_id', userId);
       } catch (e, st) {
         // Run record might still be syncing, log breadcrumb and continue
         AppCrashReporter.recordError(

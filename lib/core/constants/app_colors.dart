@@ -9,6 +9,7 @@ abstract final class AppColors {
   static const Color primaryMuted = Color(0x33E5F925); // 20% opacity primary
 
   static const Color electricCobalt = Color(0xFF2B66FF); // Secondary / Pacer tier
+  static const Color electricCobaltText = Color(0xFF6E9BFF); // Accessible cobalt on dark surfaces
   static const Color onElectricCobalt = Color(0xFFFFFFFF);
 
   static const Color safetyOrange = Color(0xFFFF5500); // Elite tier / Warning
@@ -17,18 +18,22 @@ abstract final class AppColors {
   static const Color surfaceBackground = Color(0xFF0D0F12); // Deep Charcoal Slate
   static const Color surfaceBase = Color(0xFF14171C); // Card Background
   static const Color surfaceElevated = Color(0xFF1C2028); // Elevated Card / Modal
+  static const Color surfaceHeroStart = Color(0xFF1E232E); // Hero card gradient start
   static const Color surfaceBorder = Color(0xFF2A303C); // Subtle dividing line
   static const Color surfaceBorderLight = Color(0xFF384050);
 
   // Content & Typography
   static const Color textPrimary = Color(0xFFF3F5F7); // High-contrast primary text (14:1)
   static const Color textSecondary = Color(0xFF9DA8B9); // Muted secondary text (5.5:1 WCAG AA)
-  static const Color textTertiary = Color(0xFF626E80); // Captions and disabled text
+  static const Color textTertiary = Color(0xFF8592A6); // Captions & muted labels (>= 5.0:1 on #1C2028)
 
   // Semantic Status
   static const Color success = Color(0xFF00E676);
   static const Color danger = Color(0xFFFF3B30);
+  static const Color dangerFill = Color(0xFFD92D20);
+  static const Color dangerText = Color(0xFFFF6B63);
   static const Color warning = Color(0xFFFFCC00);
+  static const Color routeFinish = Color(0xFFFF3366);
 
   // Elite Mobile UI Depth Tokens: Glass, Rim Lighting & Gradients
   static const Color glassSurface = Color(0x1AFFFFFF); // Frosted 10% white

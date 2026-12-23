@@ -3,17 +3,19 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:screenshot/screenshot.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../core/constants/app_spacing.dart';
 import '../../../core/constants/app_typography.dart';
 import '../../../core/router/app_router.dart';
+import '../../../core/utils/crash_reporter.dart';
 import '../../../core/utils/geo_math.dart';
 import '../../../core/widgets/bouncy_pressable.dart';
 import '../../auth/presentation/auth_providers.dart';
-import '../domain/run_summary_entity.dart';
-import '../domain/run_history_provider.dart';
-import '../../run_receipt/presentation/run_receipt_widget.dart';
 import '../../run_receipt/presentation/run_receipt_notifier.dart';
+import '../../run_receipt/presentation/run_receipt_widget.dart';
+import '../domain/run_history_provider.dart';
+import '../domain/run_summary_entity.dart';
 import 'tracking_notifier.dart';
 import 'widgets/strava_run_map.dart';
 import 'widgets/strava_share_dialog.dart';
@@ -28,6 +30,7 @@ class PostRunScreen extends ConsumerStatefulWidget {
 
 class _PostRunScreenState extends ConsumerState<PostRunScreen> {
   late final TextEditingController _titleController;
+  final ScreenshotController _receiptController = ScreenshotController();
   final ImagePicker _picker = ImagePicker();
   Uint8List? _photoBytes;
   int _selectedRpe = 5;
@@ -41,6 +44,7 @@ class _PostRunScreenState extends ConsumerState<PostRunScreen> {
 
     // Auto-save completed run to the runner's history and dashboard
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       _saveCurrentRun();
     });
   }
@@ -61,6 +65,12 @@ class _PostRunScreenState extends ConsumerState<PostRunScreen> {
     ref.read(runHistoryNotifierProvider.notifier).addRun(_currentSummary);
   }
 
+  void _saveAndExitToHome() {
+    _saveCurrentRun();
+    ref.read(trackingNotifierProvider.notifier).resetToIdle();
+    context.go(Routes.home);
+  }
+
   Future<void> _pickPhoto(ImageSource source) async {
     try {
       final xFile = await _picker.pickImage(
@@ -69,17 +79,22 @@ class _PostRunScreenState extends ConsumerState<PostRunScreen> {
         maxHeight: 1920,
         imageQuality: 90,
       );
+      if (!mounted) return;
       if (xFile != null) {
         final bytes = await xFile.readAsBytes();
+        if (!mounted) return;
         setState(() {
           _photoBytes = bytes;
         });
         _saveCurrentRun();
       }
-    } catch (e) {
+    } catch (e, st) {
+      AppCrashReporter.recordError(e, st, reason: 'post_run_pick_photo');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to load image: $e')),
+          const SnackBar(
+            content: Text('Unable to load photo. Please try again.'),
+          ),
         );
       }
     }
@@ -116,12 +131,16 @@ class _PostRunScreenState extends ConsumerState<PostRunScreen> {
   }
 
   Future<void> _shareReceipt() async {
+    _saveCurrentRun();
     final finalSummary = _currentSummary;
-    await ref.read(runReceiptNotifierProvider.notifier).shareReceipt(finalSummary);
+    await ref.read(runReceiptNotifierProvider.notifier).shareReceipt(
+          finalSummary,
+          controller: _receiptController,
+        );
   }
 
   void _confirmDiscard(BuildContext context) {
-    showDialog(
+    showDialog<void>(
       context: context,
       builder: (dialogCtx) => AlertDialog(
         backgroundColor: AppColors.surfaceElevated,
@@ -169,7 +188,7 @@ class _PostRunScreenState extends ConsumerState<PostRunScreen> {
               );
             },
             style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.danger,
+              backgroundColor: AppColors.dangerFill,
               foregroundColor: Colors.white,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(AppSpacing.radiusSm),
@@ -189,382 +208,476 @@ class _PostRunScreenState extends ConsumerState<PostRunScreen> {
   Widget build(BuildContext context) {
     final summary = widget.summary;
     final receiptState = ref.watch(runReceiptNotifierProvider);
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
 
-    return Scaffold(
-      appBar: AppBar(
-        automaticallyImplyLeading: false,
-        title: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.sm,
-                vertical: AppSpacing.xxs,
+    return PopScope(
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) {
+          _saveCurrentRun();
+          ref.read(trackingNotifierProvider.notifier).resetToIdle();
+        }
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          automaticallyImplyLeading: false,
+          title: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppSpacing.sm,
+                  vertical: AppSpacing.xxs,
+                ),
+                decoration: BoxDecoration(
+                  color: AppColors.primary,
+                  borderRadius: BorderRadius.circular(AppSpacing.radiusSm),
+                ),
+                child: const Text(
+                  '🐝 BLEE',
+                  style: TextStyle(
+                    color: AppColors.onPrimary,
+                    fontWeight: FontWeight.w900,
+                    fontSize: 13,
+                  ),
+                ),
               ),
-              decoration: BoxDecoration(
-                color: AppColors.primary,
-                borderRadius: BorderRadius.circular(AppSpacing.radiusSm),
+              const SizedBox(width: AppSpacing.sm),
+              const Flexible(
+                child: Text(
+                  'Run Complete',
+                  style: AppTypography.titleMedium,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => _confirmDiscard(context),
               child: const Text(
-                '🐝 BLEE',
+                'Discard',
                 style: TextStyle(
-                  color: AppColors.onPrimary,
-                  fontWeight: FontWeight.w900,
-                  fontSize: 13,
+                  color: AppColors.dangerText,
+                  fontWeight: FontWeight.w600,
                 ),
               ),
             ),
-            const SizedBox(width: AppSpacing.sm),
-            const Text('Run Complete', style: AppTypography.titleMedium),
+            TextButton(
+              onPressed: _saveAndExitToHome,
+              child: const Text('Done'),
+            ),
           ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => _confirmDiscard(context),
-            child: const Text(
-              'Discard',
-              style: TextStyle(color: AppColors.danger, fontWeight: FontWeight.w600),
-            ),
-          ),
-          TextButton(
-            onPressed: () {
-              ref.read(trackingNotifierProvider.notifier).resetToIdle();
-              context.go(Routes.home);
-            },
-            child: const Text('Done'),
-          ),
-        ],
-      ),
-      body: SingleChildScrollView(
-        padding: AppSpacing.screenPadding,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // ── Strava Activity Title Input ──────────────────────────────────
-            Container(
-              padding: const EdgeInsets.all(AppSpacing.md),
-              decoration: BoxDecoration(
-                color: AppColors.surfaceElevated,
-                borderRadius: BorderRadius.circular(AppSpacing.radiusLg),
-                border: Border.all(color: AppColors.surfaceBorder),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'ACTIVITY TITLE',
-                    style: TextStyle(
-                      color: AppColors.textSecondary,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 1.1,
-                    ),
-                  ),
-                  const SizedBox(height: AppSpacing.xs),
-                  TextField(
-                    controller: _titleController,
-                    style: const TextStyle(
-                      color: AppColors.textPrimary,
-                      fontSize: 18,
-                      fontWeight: FontWeight.w800,
-                    ),
-                    decoration: InputDecoration(
-                      hintText: 'e.g. Morning 5K at Track 30th',
-                      hintStyle: TextStyle(color: AppColors.textTertiary.withValues(alpha: 0.6)),
-                      isDense: true,
-                      contentPadding: const EdgeInsets.symmetric(vertical: 6),
-                      border: InputBorder.none,
-                      suffixIcon: const Icon(Icons.edit_rounded, color: AppColors.primary, size: 18),
-                    ),
-                    onChanged: (_) => _saveCurrentRun(),
-                  ),
-                ],
-              ),
-            ),
-
-            const SizedBox(height: AppSpacing.md),
-
-            // ── Strava Photo Attachment Card ─────────────────────────────────
-            Container(
-              padding: const EdgeInsets.all(AppSpacing.md),
-              decoration: BoxDecoration(
-                color: AppColors.surfaceElevated,
-                borderRadius: BorderRadius.circular(AppSpacing.radiusLg),
-                border: Border.all(color: AppColors.surfaceBorder),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text(
-                        'PHOTOS & MEMORIES',
-                        style: TextStyle(
-                          color: AppColors.textSecondary,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 1.1,
-                        ),
-                      ),
-                      if (_photoBytes != null)
-                        TextButton(
-                          style: TextButton.styleFrom(
-                            foregroundColor: AppColors.danger,
-                            visualDensity: VisualDensity.compact,
-                            padding: EdgeInsets.zero,
-                          ),
-                          onPressed: _removePhoto,
-                          child: const Text('Remove', style: TextStyle(fontSize: 12)),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: AppSpacing.xs),
-
-                  if (_photoBytes != null) ...[
-                    Stack(
-                      children: [
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
-                          child: Image.memory(
-                            _photoBytes!,
-                            height: 190,
-                            width: double.infinity,
-                            fit: BoxFit.cover,
-                          ),
-                        ),
-                        Positioned(
-                          bottom: 10,
-                          right: 10,
-                          child: ElevatedButton.icon(
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: Colors.black.withValues(alpha: 0.75),
-                              foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                              visualDensity: VisualDensity.compact,
-                            ),
-                            icon: const Icon(Icons.photo_library_rounded, size: 14),
-                            label: const Text('Change', style: TextStyle(fontSize: 12)),
-                            onPressed: () => _pickPhoto(ImageSource.gallery),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ] else ...[
-                    InkWell(
-                      onTap: () => _pickPhoto(ImageSource.gallery),
-                      borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(vertical: 24, horizontal: 16),
-                        decoration: BoxDecoration(
-                          color: AppColors.surfaceBase,
-                          borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
-                          border: Border.all(
-                            color: AppColors.surfaceBorderLight,
-                            style: BorderStyle.solid,
-                          ),
-                        ),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.all(8),
-                              decoration: BoxDecoration(
-                                color: AppColors.primary.withValues(alpha: 0.15),
-                                shape: BoxShape.circle,
-                              ),
-                              child: const Icon(Icons.add_a_photo_rounded, color: AppColors.primary, size: 22),
-                            ),
-                            const SizedBox(width: AppSpacing.md),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  const Text(
-                                    'Add Photo to Workout',
-                                    style: TextStyle(
-                                      color: AppColors.textPrimary,
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                  Text(
-                                    'Your photo will appear behind your stats graphic',
-                                    style: AppTypography.caption.copyWith(color: AppColors.textTertiary),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-
-            const SizedBox(height: AppSpacing.md),
-
-            // ── Strava Route Map ──────────────────────────────────────────
-            if (summary.breadcrumbs.isNotEmpty) ...[
+        body: SingleChildScrollView(
+          padding: AppSpacing.screenPadding,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // ── Activity Title Input ─────────────────────────────────────────
               Container(
-                height: 200,
-                width: double.infinity,
+                padding: AppSpacing.paddingMd,
                 decoration: BoxDecoration(
+                  color: AppColors.surfaceElevated,
                   borderRadius: BorderRadius.circular(AppSpacing.radiusLg),
                   border: Border.all(color: AppColors.surfaceBorder),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.35),
-                      blurRadius: 16,
-                      offset: const Offset(0, 4),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'ACTIVITY TITLE',
+                      style: AppTypography.sectionHeader,
+                    ),
+                    const SizedBox(height: AppSpacing.xs),
+                    TextField(
+                      controller: _titleController,
+                      maxLength: 80,
+                      textInputAction: TextInputAction.done,
+                      style: const TextStyle(
+                        color: AppColors.textPrimary,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                      ),
+                      decoration: InputDecoration(
+                        hintText: 'e.g. Morning 5K at Track 30th',
+                        hintStyle: TextStyle(
+                          color: AppColors.textTertiary.withValues(alpha: 0.7),
+                        ),
+                        isDense: true,
+                        counterStyle: AppTypography.caption,
+                        contentPadding: const EdgeInsets.symmetric(vertical: 6),
+                        border: InputBorder.none,
+                        suffixIcon: const Icon(
+                          Icons.edit_rounded,
+                          color: AppColors.primary,
+                          size: 18,
+                        ),
+                      ),
+                      onEditingComplete: () {
+                        _saveCurrentRun();
+                        FocusScope.of(context).unfocus();
+                      },
+                      onSubmitted: (_) => _saveCurrentRun(),
                     ),
                   ],
                 ),
-                clipBehavior: Clip.antiAlias,
-                child: StravaRunMap(
-                  breadcrumbs: summary.breadcrumbs,
-                  isInteractive: true,
-                  showLivePuck: false,
-                ),
               ),
-              const SizedBox(height: AppSpacing.lg),
-            ],
 
-            // ── Quick stats ────────────────────────────────────────────────
-            _RunStatRow(summary: summary),
-            if (summary.splits.isNotEmpty) ...[
               const SizedBox(height: AppSpacing.md),
-              _SplitsBreakdownCard(splits: summary.splits),
-            ],
-            const SizedBox(height: AppSpacing.xxl),
 
-            // ── RPE Slider ─────────────────────────────────────────────────
-            Text('How hard was that?', style: AppTypography.titleMedium),
-            const SizedBox(height: AppSpacing.xxs),
-            Text(
-              _rpeLabel(_selectedRpe),
-              style: AppTypography.bodyMedium.copyWith(
-                color: _rpeColor(_selectedRpe),
-                fontWeight: FontWeight.w600,
+              // ── Photo Attachment Card ────────────────────────────────────────
+              Container(
+                padding: AppSpacing.paddingMd,
+                decoration: BoxDecoration(
+                  color: AppColors.surfaceElevated,
+                  borderRadius: BorderRadius.circular(AppSpacing.radiusLg),
+                  border: Border.all(color: AppColors.surfaceBorder),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text(
+                          'PHOTOS & MEMORIES',
+                          style: AppTypography.sectionHeader,
+                        ),
+                        if (_photoBytes != null)
+                          TextButton(
+                            style: TextButton.styleFrom(
+                              foregroundColor: AppColors.dangerText,
+                              minimumSize: const Size(
+                                AppSpacing.minTouchTarget,
+                                AppSpacing.minTouchTarget,
+                              ),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: AppSpacing.sm,
+                              ),
+                            ),
+                            onPressed: _removePhoto,
+                            child: const Text(
+                              'Remove',
+                              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: AppSpacing.xs),
+                    if (_photoBytes != null) ...[
+                      Stack(
+                        children: [
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
+                            child: Image.memory(
+                              _photoBytes!,
+                              height: 190,
+                              width: double.infinity,
+                              fit: BoxFit.cover,
+                            ),
+                          ),
+                          Positioned(
+                            bottom: AppSpacing.sm,
+                            right: AppSpacing.sm,
+                            child: ElevatedButton.icon(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.black.withValues(alpha: 0.78),
+                                foregroundColor: Colors.white,
+                                minimumSize: const Size(
+                                  AppSpacing.minTouchTarget,
+                                  AppSpacing.minTouchTarget,
+                                ),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: AppSpacing.sm,
+                                  vertical: AppSpacing.xs,
+                                ),
+                              ),
+                              icon: const Icon(Icons.photo_library_rounded, size: 16),
+                              label: const Text('Change', style: TextStyle(fontSize: 12)),
+                              onPressed: () => _pickPhoto(ImageSource.gallery),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ] else ...[
+                      InkWell(
+                        onTap: () => _pickPhoto(ImageSource.gallery),
+                        borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            vertical: AppSpacing.xl,
+                            horizontal: AppSpacing.md,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.surfaceBase,
+                            borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
+                            border: Border.all(
+                              color: AppColors.surfaceBorderLight,
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(AppSpacing.xs),
+                                decoration: BoxDecoration(
+                                  color: AppColors.primary.withValues(alpha: 0.15),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: const Icon(
+                                  Icons.add_a_photo_rounded,
+                                  color: AppColors.primary,
+                                  size: 22,
+                                ),
+                              ),
+                              const SizedBox(width: AppSpacing.md),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text(
+                                      'Add Photo to Workout',
+                                      style: TextStyle(
+                                        color: AppColors.textPrimary,
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                    Text(
+                                      'Your photo will appear behind your stats graphic',
+                                      style: AppTypography.caption.copyWith(
+                                        color: AppColors.textSecondary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
               ),
-            ),
-            const SizedBox(height: AppSpacing.md),
-            _RpeSlider(
-              value: _selectedRpe,
-              onChanged: _onRpeChanged,
-            ),
-            const SizedBox(height: AppSpacing.xl),
 
-            // ── Primary Action: Strava Graphic Share ─────────────────────────
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.primary,
-                  foregroundColor: AppColors.onPrimary,
-                  padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
+              const SizedBox(height: AppSpacing.md),
+
+              // ── Route Map ────────────────────────────────────────────────────
+              if (summary.breadcrumbs.isNotEmpty) ...[
+                Container(
+                  height: 200,
+                  width: double.infinity,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(AppSpacing.radiusLg),
+                    border: Border.all(color: AppColors.surfaceBorder),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.35),
+                        blurRadius: 16,
+                        offset: const Offset(0, 4),
+                      ),
+                    ],
                   ),
-                  elevation: 4,
+                  clipBehavior: Clip.antiAlias,
+                  child: StravaRunMap(
+                    breadcrumbs: summary.breadcrumbs,
+                    isInteractive: true,
+                    showLivePuck: false,
+                  ),
                 ),
-                icon: const Icon(Icons.share_rounded, size: 20),
-                label: const Text(
-                  'SHARE WORKOUT GRAPHIC',
-                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14, letterSpacing: 0.8),
+                const SizedBox(height: AppSpacing.lg),
+              ],
+
+              // ── Quick stats ──────────────────────────────────────────────────
+              _RunStatRow(summary: summary),
+              if (summary.splits.isNotEmpty) ...[
+                const SizedBox(height: AppSpacing.md),
+                _SplitsBreakdownCard(splits: summary.splits),
+              ],
+              const SizedBox(height: AppSpacing.xxl),
+
+              // ── RPE Slider ───────────────────────────────────────────────────
+              const Text('How hard was that?', style: AppTypography.titleMedium),
+              const SizedBox(height: AppSpacing.xxs),
+              Text(
+                _rpeLabel(_selectedRpe),
+                style: AppTypography.bodyMedium.copyWith(
+                  color: _rpeColor(_selectedRpe),
+                  fontWeight: FontWeight.w600,
                 ),
-                onPressed: _openStravaShare,
               ),
-            ),
-            const SizedBox(height: AppSpacing.sm),
+              const SizedBox(height: AppSpacing.md),
+              _RpeSlider(
+                value: _selectedRpe,
+                onChanged: _onRpeChanged,
+              ),
+              const SizedBox(height: AppSpacing.xl),
 
-            // ── Secondary Action: Save & Done ────────────────────────────────
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton(
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: AppColors.textPrimary,
-                  side: const BorderSide(color: AppColors.surfaceBorder),
-                  padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
-                  ),
+              // ── Elevated Hero: Shareable Run Receipt ─────────────────────────
+              const Text('YOUR RUN RECEIPT', style: AppTypography.sectionHeader),
+              const SizedBox(height: AppSpacing.sm),
+              TweenAnimationBuilder<double>(
+                tween: Tween<double>(
+                  begin: disableAnimations ? 1.0 : 0.94,
+                  end: 1.0,
                 ),
-                onPressed: () {
-                  _saveCurrentRun();
-                  ref.read(trackingNotifierProvider.notifier).resetToIdle();
-                  context.go(Routes.home);
+                duration: disableAnimations
+                    ? Duration.zero
+                    : const Duration(milliseconds: 280),
+                curve: Curves.easeOutCubic,
+                builder: (context, value, child) {
+                  final opacity = disableAnimations
+                      ? 1.0
+                      : ((value - 0.94) / 0.06).clamp(0.0, 1.0);
+                  return Opacity(
+                    opacity: opacity,
+                    child: Transform.scale(
+                      scale: value,
+                      child: child,
+                    ),
+                  );
                 },
-                child: const Text(
-                  'SAVE & GO TO DASHBOARD',
-                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, letterSpacing: 0.5),
+                child: RunReceiptWidget(
+                  summary: _currentSummary,
+                  controller: _receiptController,
                 ),
               ),
-            ),
-            const SizedBox(height: AppSpacing.sm),
-            SizedBox(
-              width: double.infinity,
-              child: TextButton.icon(
-                style: TextButton.styleFrom(
-                  foregroundColor: AppColors.danger,
-                  padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
-                ),
-                icon: const Icon(Icons.delete_outline_rounded, size: 18),
-                onPressed: () => _confirmDiscard(context),
-                label: const Text(
-                  'DISCARD ACTIVITY',
-                  style: TextStyle(
-                    fontWeight: FontWeight.w700,
-                    fontSize: 13,
-                    letterSpacing: 0.5,
+
+              if (receiptState.errorMessage != null) ...[
+                const SizedBox(height: AppSpacing.sm),
+                Center(
+                  child: Text(
+                    receiptState.errorMessage!,
+                    style: AppTypography.bodyMedium.copyWith(
+                      color: AppColors.dangerText,
+                    ),
+                    textAlign: TextAlign.center,
                   ),
                 ),
-              ),
-            ),
+              ],
 
-            const SizedBox(height: AppSpacing.lg),
+              const SizedBox(height: AppSpacing.lg),
 
-            // ── Collapsible Receipt Export (Optional) ────────────────────────
-            Theme(
-              data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
-              child: ExpansionTile(
-                tilePadding: EdgeInsets.zero,
-                title: Text(
-                  'View Novelty Run Receipt',
-                  style: AppTypography.caption.copyWith(color: AppColors.textSecondary),
-                ),
-                children: [
-                  RunReceiptWidget(
-                    summary: _currentSummary,
-                  ),
-                  const SizedBox(height: AppSpacing.md),
-                  BouncyPressable(
-                    onTap: receiptState.isSharing ? null : _shareReceipt,
-                    child: SizedBox(
-                      width: double.infinity,
-                      child: OutlinedButton.icon(
-                        icon: const Icon(Icons.receipt_long_rounded, size: 18),
-                        label: Text(receiptState.isSharing ? 'Preparing...' : 'SHARE RECEIPT IMAGE'),
-                        onPressed: receiptState.isSharing ? null : _shareReceipt,
+              // ── Primary Action: Share Run Receipt ────────────────────────────
+              BouncyPressable(
+                child: SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.primary,
+                      foregroundColor: AppColors.onPrimary,
+                      minimumSize: const Size.fromHeight(AppSpacing.minTouchTarget),
+                      padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
+                      ),
+                      elevation: 4,
+                    ),
+                    icon: receiptState.isSharing
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: AppColors.onPrimary,
+                            ),
+                          )
+                        : const Icon(Icons.receipt_long_rounded, size: 20),
+                    label: Text(
+                      receiptState.isSharing
+                          ? 'PREPARING RECEIPT...'
+                          : 'SHARE RUN RECEIPT',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 14,
+                        letterSpacing: 0.8,
                       ),
                     ),
+                    onPressed: receiptState.isSharing ? null : _shareReceipt,
                   ),
-                ],
+                ),
               ),
-            ),
-
-            if (receiptState.errorMessage != null) ...[
               const SizedBox(height: AppSpacing.sm),
-              Text(
-                receiptState.errorMessage!,
-                style: AppTypography.bodyMedium.copyWith(color: AppColors.danger),
-                textAlign: TextAlign.center,
-              ),
-            ],
 
-            const SizedBox(height: AppSpacing.massive),
-          ],
+              // ── Secondary Action: Customize Photo Card ───────────────────────
+              BouncyPressable(
+                child: SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.textPrimary,
+                      side: const BorderSide(color: AppColors.surfaceBorderLight),
+                      minimumSize: const Size.fromHeight(AppSpacing.minTouchTarget),
+                      padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
+                      ),
+                    ),
+                    icon: const Icon(Icons.photo_filter_rounded, size: 20),
+                    label: const Text(
+                      'Customize Photo Card',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 14,
+                      ),
+                    ),
+                    onPressed: _openStravaShare,
+                  ),
+                ),
+              ),
+              const SizedBox(height: AppSpacing.sm),
+
+              // ── Tertiary Action: Save & Done ─────────────────────────────────
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.textSecondary,
+                    side: const BorderSide(color: AppColors.surfaceBorder),
+                    minimumSize: const Size.fromHeight(AppSpacing.minTouchTarget),
+                    padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
+                    ),
+                  ),
+                  onPressed: _saveAndExitToHome,
+                  child: const Text(
+                    'SAVE & DONE',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 13,
+                      letterSpacing: 0.5,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: AppSpacing.sm),
+
+              SizedBox(
+                width: double.infinity,
+                child: TextButton.icon(
+                  style: TextButton.styleFrom(
+                    foregroundColor: AppColors.dangerText,
+                    minimumSize: const Size.fromHeight(AppSpacing.minTouchTarget),
+                    padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
+                  ),
+                  icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                  onPressed: () => _confirmDiscard(context),
+                  label: const Text(
+                    'DISCARD ACTIVITY',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 13,
+                      letterSpacing: 0.5,
+                    ),
+                  ),
+                ),
+              ),
+
+              const SizedBox(height: AppSpacing.massive),
+            ],
+          ),
         ),
       ),
     );
@@ -583,7 +696,7 @@ class _PostRunScreenState extends ConsumerState<PostRunScreen> {
   Color _rpeColor(int rpe) {
     if (rpe <= 3) return AppColors.success;
     if (rpe <= 6) return AppColors.warning;
-    return AppColors.danger;
+    return AppColors.dangerText;
   }
 }
 
@@ -734,14 +847,19 @@ class _SplitsBreakdownCard extends StatelessWidget {
                       padding: const EdgeInsets.symmetric(vertical: 6),
                       child: Text(
                         '${s.splitIndex}',
-                        style: AppTypography.bodyMedium.copyWith(fontWeight: FontWeight.bold),
+                        style: AppTypography.bodyMedium.copyWith(
+                          fontWeight: FontWeight.bold,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
                       ),
                     ),
                     Padding(
                       padding: const EdgeInsets.symmetric(vertical: 6),
                       child: Text(
                         GeoMath.formatPace(s.paceSecondsPerKm),
-                        style: AppTypography.bodyMedium,
+                        style: AppTypography.bodyMedium.copyWith(
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
                       ),
                     ),
                     Padding(
@@ -751,6 +869,7 @@ class _SplitsBreakdownCard extends StatelessWidget {
                         style: AppTypography.bodyMedium.copyWith(
                           color: AppColors.primary,
                           fontWeight: FontWeight.w600,
+                          fontFeatures: const [FontFeature.tabularFigures()],
                         ),
                       ),
                     ),
@@ -759,7 +878,10 @@ class _SplitsBreakdownCard extends StatelessWidget {
                       child: Text(
                         '$elevSign${s.elevationDeltaMeters.toStringAsFixed(0)}m',
                         style: AppTypography.bodyMedium.copyWith(
-                          color: s.elevationDeltaMeters >= 0 ? AppColors.warning : AppColors.success,
+                          color: s.elevationDeltaMeters >= 0
+                              ? AppColors.warning
+                              : AppColors.success,
+                          fontFeatures: const [FontFeature.tabularFigures()],
                         ),
                         textAlign: TextAlign.right,
                       ),
@@ -783,25 +905,35 @@ class _Stat extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      children: [
-        RichText(
-          text: TextSpan(
-            text: value,
-            style: AppTypography.metricMedium,
-            children: unit.isNotEmpty
-                ? [
-                    TextSpan(
-                      text: ' $unit',
-                      style: AppTypography.caption,
-                    )
-                  ]
-                : null,
+    return Flexible(
+      child: Column(
+        children: [
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: RichText(
+              text: TextSpan(
+                text: value,
+                style: AppTypography.metricMedium,
+                children: unit.isNotEmpty
+                    ? [
+                        TextSpan(
+                          text: ' $unit',
+                          style: AppTypography.caption,
+                        )
+                      ]
+                    : null,
+              ),
+            ),
           ),
-        ),
-        const SizedBox(height: AppSpacing.xxs),
-        Text(label, style: AppTypography.caption),
-      ],
+          const SizedBox(height: AppSpacing.xxs),
+          Text(
+            label,
+            style: AppTypography.caption,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ],
+      ),
     );
   }
 }
@@ -834,8 +966,8 @@ class _RpeSlider extends StatelessWidget {
             onChanged: (v) => onChanged(v.round()),
           ),
         ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
+        const Padding(
+          padding: EdgeInsets.symmetric(horizontal: AppSpacing.md),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
@@ -852,6 +984,6 @@ class _RpeSlider extends StatelessWidget {
   Color _rpeColor(int rpe) {
     if (rpe <= 3) return AppColors.success;
     if (rpe <= 6) return AppColors.warning;
-    return AppColors.danger;
+    return AppColors.dangerText;
   }
 }

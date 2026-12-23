@@ -1,7 +1,8 @@
-import '../../../core/utils/crash_reporter.dart';
+import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import '../domain/profile_entity.dart';
+import '../../../core/utils/crash_reporter.dart';
 import '../../../core/utils/result.dart';
+import '../domain/profile_entity.dart';
 
 abstract interface class IProfileRepository {
   /// Fetches the profile for [uid]. Returns null if not yet created.
@@ -38,7 +39,10 @@ class SupabaseProfileRepository implements IProfileRepository {
     try {
       _supabase = Supabase.instance.client;
       return _supabase;
-    } catch (_) {
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('[SupabaseProfileRepository] Supabase client unavailable: $e');
+      }
       return null;
     }
   }
@@ -47,7 +51,7 @@ class SupabaseProfileRepository implements IProfileRepository {
   Future<Result<ProfileEntity?>> fetchProfile(String uid) async {
     final client = _client;
     if (client == null) {
-      return const Failure('Cloud database is not initialized.');
+      return const Failure('Cloud profile sync is currently unavailable.');
     }
     try {
       final data = await client
@@ -59,7 +63,10 @@ class SupabaseProfileRepository implements IProfileRepository {
       return Success(ProfileEntity.fromMap(data));
     } catch (e, st) {
       AppCrashReporter.recordError(e, st, reason: 'fetchProfile');
-      return Failure('Failed to fetch profile: ${e.toString()}', raw: e);
+      return Failure(
+        'Unable to load your profile right now. Please try again.',
+        raw: e,
+      );
     }
   }
 
@@ -71,7 +78,7 @@ class SupabaseProfileRepository implements IProfileRepository {
   }) async {
     final client = _client;
     if (client == null) {
-      return const Failure('Cloud database is not initialized.');
+      return const Failure('Cloud profile sync is currently unavailable.');
     }
     try {
       // Check existence first — avoids a redundant upsert on every sign-in.
@@ -80,7 +87,8 @@ class SupabaseProfileRepository implements IProfileRepository {
         return Success(existing.value!);
       }
 
-      final username = '${uid.substring(0, 8).toLowerCase()}runner';
+      final shortId = (uid.length >= 8 ? uid.substring(0, 8) : uid).toLowerCase();
+      final username = '${shortId}runner';
       final newProfile = ProfileEntity(
         id: uid,
         displayName: displayName.isNotEmpty ? displayName : 'Runner',
@@ -97,7 +105,10 @@ class SupabaseProfileRepository implements IProfileRepository {
       return Success(newProfile);
     } catch (e, st) {
       AppCrashReporter.recordError(e, st, reason: 'ensureProfileExists');
-      return Failure('Failed to create profile: ${e.toString()}', raw: e);
+      return Failure(
+        'Unable to set up your profile right now. Please try again.',
+        raw: e,
+      );
     }
   }
 
@@ -112,7 +123,7 @@ class SupabaseProfileRepository implements IProfileRepository {
   }) async {
     final client = _client;
     if (client == null) {
-      return const Failure('Cloud database is not initialized.');
+      return const Failure('Cloud profile sync is currently unavailable.');
     }
     try {
       final updates = <String, dynamic>{
@@ -134,7 +145,10 @@ class SupabaseProfileRepository implements IProfileRepository {
       return Success(ProfileEntity.fromMap(updated));
     } catch (e, st) {
       AppCrashReporter.recordError(e, st, reason: 'updateProfile');
-      return Failure('Failed to update profile: ${e.toString()}', raw: e);
+      return Failure(
+        'Unable to save your profile right now. Please try again.',
+        raw: e,
+      );
     }
   }
 
@@ -142,12 +156,17 @@ class SupabaseProfileRepository implements IProfileRepository {
   Stream<ProfileEntity?> watchProfile(String uid) {
     final client = _client;
     if (client == null) {
-      return const Stream.empty();
+      return Stream.value(null);
     }
-    return client
-        .from('profiles')
-        .stream(primaryKey: ['id'])
-        .eq('id', uid)
-        .map((rows) => rows.isEmpty ? null : ProfileEntity.fromMap(rows.first));
+    try {
+      return client
+          .from('profiles')
+          .stream(primaryKey: ['id'])
+          .eq('id', uid)
+          .map((rows) => rows.isEmpty ? null : ProfileEntity.fromMap(rows.first));
+    } catch (e, st) {
+      AppCrashReporter.recordError(e, st, reason: 'watchProfile');
+      return Stream.value(null);
+    }
   }
 }

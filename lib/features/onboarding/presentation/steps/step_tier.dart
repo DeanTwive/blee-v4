@@ -6,7 +6,7 @@ import '../../../../core/constants/app_typography.dart';
 import '../../../../core/widgets/bouncy_pressable.dart';
 import '../onboarding_notifier.dart';
 
-/// Step 3 — Running tier self-declaration. SDT: Autonomy.
+/// Step 3 — Running tier self-declaration. SDT: Autonomy (Identity-first, zero pace gating).
 class StepTier extends ConsumerWidget {
   const StepTier({super.key});
 
@@ -14,22 +14,19 @@ class StepTier extends ConsumerWidget {
     (
       id: 'pacer',
       label: 'PACER',
-      pace: '> 6:30 min/km',
-      description: 'Running to build consistency and enjoy the journey.',
-      color: AppColors.electricCobalt,
+      description: 'I run to feel good and enjoy movement.',
+      color: AppColors.electricCobaltText,
     ),
     (
       id: 'strider',
       label: 'STRIDER',
-      pace: '5:00 – 6:30 min/km',
-      description: 'Training with purpose. Pushing personal benchmarks.',
+      description: 'I run to build consistency and reach new goals.',
       color: AppColors.primary,
     ),
     (
       id: 'elite',
       label: 'ELITE',
-      pace: '< 5:00 min/km',
-      description: 'Racing-focused. Every second counts.',
+      description: 'I run to train hard, race, and push my limits.',
       color: AppColors.safetyOrange,
     ),
   ];
@@ -54,7 +51,7 @@ class StepTier extends ConsumerWidget {
           ),
           const SizedBox(height: AppSpacing.xs),
           Text(
-            'This can always change. Pick honestly, not aspirationally.',
+            'Zero pace requirements. Switch anytime — this is just who you are today.',
             style: AppTypography.bodyMedium,
           ),
           const SizedBox(height: AppSpacing.xl),
@@ -64,7 +61,6 @@ class StepTier extends ConsumerWidget {
               child: _TierCard(
                 id: tier.id,
                 label: tier.label,
-                pace: tier.pace,
                 description: tier.description,
                 accentColor: tier.color,
                 isSelected: selectedTier == tier.id,
@@ -83,7 +79,6 @@ class StepTier extends ConsumerWidget {
 class _TierCard extends StatelessWidget {
   final String id;
   final String label;
-  final String pace;
   final String description;
   final Color accentColor;
   final bool isSelected;
@@ -92,7 +87,6 @@ class _TierCard extends StatelessWidget {
   const _TierCard({
     required this.id,
     required this.label,
-    required this.pace,
     required this.description,
     required this.accentColor,
     required this.isSelected,
@@ -136,17 +130,10 @@ class _TierCard extends StatelessWidget {
                     label,
                     style: AppTypography.titleMedium.copyWith(
                       color: isSelected ? accentColor : AppColors.textPrimary,
+                      letterSpacing: 0.8,
                     ),
                   ),
-                  const SizedBox(height: AppSpacing.xxs),
-                  Text(
-                    pace,
-                    style: AppTypography.bodyMedium.copyWith(
-                      color: accentColor,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: AppSpacing.xxs),
+                  const SizedBox(height: AppSpacing.xs),
                   Text(description, style: AppTypography.bodyMedium),
                 ],
               ),
@@ -165,7 +152,11 @@ class _TierCard extends StatelessWidget {
                 ),
               ),
               child: isSelected
-                  ? const Icon(Icons.check_rounded, size: 14, color: Colors.black)
+                  ? const Icon(
+                      Icons.check_rounded,
+                      size: 14,
+                      color: AppColors.onPrimary,
+                    )
                   : null,
             ),
           ],

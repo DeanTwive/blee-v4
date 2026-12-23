@@ -76,5 +76,11 @@
 	<string>Blee continues tracking your run while your screen is locked.</string>
 	<key>NSMotionUsageDescription</key>
 	<string>Blee uses your step sensor to calculate cadence and step length.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Blee uses your camera so you can take workout photos for your Run Receipt cards.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Blee accesses your photo library so you can attach workout photos to your Run Receipt cards.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Blee saves your generated Run Receipt cards to your photo library.</string>
 </dict>
 </plist>

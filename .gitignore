@@ -43,3 +43,17 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+android/.kotlin/
+
+# Environment, secrets, signing keys & credentials (never commit)
+.env
+.env.*
+dart_defines*.json
+config/*.json
+*service-account*.json
+*firebase-adminsdk*.json
+*.keystore
+*.jks
+*.p12
+*.mobileprovision
+android/key.properties

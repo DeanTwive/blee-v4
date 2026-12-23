@@ -19,10 +19,18 @@ class LocalRunDb {
   final List<RunEvent> _webEventStore = [];
   final Map<String, Map<String, dynamic>> _webRunStore = {};
   Database? _db;
+  Future<Database>? _openFuture;
 
-  Future<Database> get _database async {
-    _db ??= await _open();
-    return _db!;
+  Future<Database> get _database {
+    if (_db != null) return Future.value(_db!);
+    _openFuture ??= _open().then((db) {
+      _db = db;
+      return db;
+    }).catchError((Object e, StackTrace st) {
+      _openFuture = null;
+      Error.throwWithStackTrace(e, st);
+    });
+    return _openFuture!;
   }
 
   Future<Database> _open() async {
@@ -168,12 +176,12 @@ class LocalRunDb {
   /// Cold-Boot Recovery: Checks if there is an interrupted run.
   Future<Map<String, dynamic>?> getUnfinishedRun() async {
     if (kIsWeb) {
-      for (final row in _webRunStore.values) {
-        if (row['status'] == 'running' || row['status'] == 'paused') {
-          return row;
-        }
-      }
-      return null;
+      final unfinished = _webRunStore.values
+          .where((row) => row['status'] == 'running' || row['status'] == 'paused')
+          .toList()
+        ..sort((a, b) =>
+            ((b['started_at'] as int?) ?? 0).compareTo((a['started_at'] as int?) ?? 0));
+      return unfinished.isEmpty ? null : unfinished.first;
     }
     final db = await _database;
     final rows = await db.query(
@@ -244,7 +252,22 @@ class LocalRunDb {
       _webRunStore.clear();
       return;
     }
-    await _db?.close();
-    _db = null;
+    final pendingOpen = _openFuture;
+    _openFuture = null;
+    if (_db != null) {
+      final dbToClose = _db!;
+      _db = null;
+      await dbToClose.close();
+    } else if (pendingOpen != null) {
+      try {
+        final db = await pendingOpen;
+        _db = null;
+        await db.close();
+      } catch (e) {
+        if (kDebugMode) {
+          debugPrint('[LocalRunDb] Pending DB open failed during close: $e');
+        }
+      }
+    }
   }
 }

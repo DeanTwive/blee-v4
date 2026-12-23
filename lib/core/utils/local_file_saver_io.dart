@@ -18,7 +18,14 @@ Future<String> saveImageBytesLocally({
   }
   dir ??= await getApplicationDocumentsDirectory();
 
-  final filePath = p.join(dir.path, fileName);
+  final sanitized =
+      p.basename(fileName).replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+  final safeFileName =
+      (sanitized.isEmpty || sanitized == '.' || sanitized == '..')
+          ? 'blee_receipt.png'
+          : sanitized;
+
+  final filePath = p.join(dir.path, safeFileName);
   final file = File(filePath);
   await file.writeAsBytes(bytes);
   return filePath;

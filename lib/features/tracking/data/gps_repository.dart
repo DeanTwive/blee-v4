@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:permission_handler/permission_handler.dart';
+import '../../../core/utils/crash_reporter.dart';
 import 'local_run_db.dart';
 import '../domain/run_summary_entity.dart';
 
@@ -31,6 +32,7 @@ abstract class IGpsRepository {
   Future<List<BreadcrumbPoint>> getBreadcrumbs(String runId);
   Future<List<RunEvent>> getEvents(String runId);
   Future<void> deleteBreadcrumbs(String runId);
+  Future<void> dispose();
 }
 
 class GpsRepository implements IGpsRepository {
@@ -45,12 +47,30 @@ class GpsRepository implements IGpsRepository {
 
   @override
   Future<bool> openLocationSettings() async {
-    return Geolocator.openLocationSettings();
+    if (kIsWeb) return false;
+    try {
+      return await Geolocator.openLocationSettings();
+    } catch (e, st) {
+      if (kDebugMode) {
+        debugPrint('[GpsRepository] openLocationSettings error: $e');
+      }
+      AppCrashReporter.recordError(e, st, reason: 'open_location_settings_error');
+      return false;
+    }
   }
 
   @override
   Future<bool> openAppSettings() async {
-    return Geolocator.openAppSettings();
+    if (kIsWeb) return false;
+    try {
+      return await Geolocator.openAppSettings();
+    } catch (e, st) {
+      if (kDebugMode) {
+        debugPrint('[GpsRepository] openAppSettings error: $e');
+      }
+      AppCrashReporter.recordError(e, st, reason: 'open_app_settings_error');
+      return false;
+    }
   }
 
   @override
@@ -70,8 +90,11 @@ class GpsRepository implements IGpsRepository {
         if (!notifStatus.isGranted) {
           await Permission.notification.request();
         }
-      } catch (e) {
-        debugPrint('[GpsRepository] Notification permission request error: $e');
+      } catch (e, st) {
+        if (kDebugMode) {
+          debugPrint('[GpsRepository] Notification permission request error: $e');
+        }
+        AppCrashReporter.recordError(e, st, reason: 'notification_permission_error');
       }
     }
 
@@ -92,36 +115,56 @@ class GpsRepository implements IGpsRepository {
             ? const LocationSettings(accuracy: LocationAccuracy.high)
             : const LocationSettings(accuracy: LocationAccuracy.bestForNavigation),
       ).timeout(const Duration(seconds: 4));
-    } catch (_) {
+    } catch (e, st) {
+      if (kDebugMode) {
+        debugPrint('[GpsRepository] getCurrentPosition failed: $e');
+      }
+      if (e is! TimeoutException) {
+        AppCrashReporter.recordError(e, st, reason: 'get_current_position_error');
+      }
       return null;
     }
   }
 
   @override
   Stream<Position> getPositionStream({LocationSettings? settings}) {
-    return Geolocator.getPositionStream(
-      locationSettings: settings ??
-          (kIsWeb
-              ? const LocationSettings(
-                  accuracy: LocationAccuracy.high,
-                  distanceFilter: 0,
-                )
-              : defaultTargetPlatform == TargetPlatform.android
-                  ? AndroidSettings(
-                      accuracy: LocationAccuracy.bestForNavigation,
-                      distanceFilter: 0,
-                      intervalDuration: const Duration(seconds: 1),
-                      foregroundNotificationConfig: const ForegroundNotificationConfig(
-                        notificationTitle: 'Blee Running Tracker',
-                        notificationText: 'Tracking your run in the background',
-                        enableWakeLock: true,
-                      ),
-                    )
-                  : const LocationSettings(
-                      accuracy: LocationAccuracy.bestForNavigation,
-                      distanceFilter: 0,
-                    )),
-    );
+    final LocationSettings resolvedSettings;
+    if (settings != null) {
+      resolvedSettings = settings;
+    } else if (kIsWeb) {
+      resolvedSettings = const LocationSettings(
+        accuracy: LocationAccuracy.high,
+        distanceFilter: 0,
+      );
+    } else if (defaultTargetPlatform == TargetPlatform.android) {
+      resolvedSettings = AndroidSettings(
+        accuracy: LocationAccuracy.bestForNavigation,
+        distanceFilter: 0,
+        intervalDuration: const Duration(seconds: 1),
+        foregroundNotificationConfig: const ForegroundNotificationConfig(
+          notificationTitle: 'Blee Running Tracker',
+          notificationText: 'Tracking your run in the background',
+          enableWakeLock: true,
+        ),
+      );
+    } else if (defaultTargetPlatform == TargetPlatform.iOS ||
+        defaultTargetPlatform == TargetPlatform.macOS) {
+      resolvedSettings = AppleSettings(
+        accuracy: LocationAccuracy.bestForNavigation,
+        distanceFilter: 3,
+        activityType: ActivityType.fitness,
+        pauseLocationUpdatesAutomatically: false,
+        allowBackgroundLocationUpdates: true,
+        showBackgroundLocationIndicator: true,
+      );
+    } else {
+      resolvedSettings = const LocationSettings(
+        accuracy: LocationAccuracy.bestForNavigation,
+        distanceFilter: 0,
+      );
+    }
+
+    return Geolocator.getPositionStream(locationSettings: resolvedSettings);
   }
 
   @override
@@ -181,8 +224,17 @@ class GpsRepository implements IGpsRepository {
   Future<void> deleteBreadcrumbs(String runId) {
     return _db.deleteRun(runId);
   }
+
+  @override
+  Future<void> dispose() {
+    return _db.close();
+  }
 }
 
 final gpsRepositoryProvider = Provider<IGpsRepository>((ref) {
-  return GpsRepository();
+  final repo = GpsRepository();
+  ref.onDispose(() {
+    unawaited(repo.dispose());
+  });
+  return repo;
 });

@@ -1,9 +1,10 @@
-import '../../../core/utils/crash_reporter.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:permission_handler/permission_handler.dart';
-import '../domain/onboarding_state.dart';
+import '../../../core/utils/crash_reporter.dart';
 import '../../../core/utils/result.dart';
 import '../../auth/presentation/auth_providers.dart';
+import '../domain/onboarding_state.dart';
 
 class OnboardingNotifier extends Notifier<OnboardingState> {
   @override
@@ -22,6 +23,7 @@ class OnboardingNotifier extends Notifier<OnboardingState> {
       state = state.copyWith(weeklyRhythmTarget: target);
 
   void nextStep() {
+    if (!state.canAdvance) return;
     if (state.currentStep < 6) {
       state = state.copyWith(currentStep: state.currentStep + 1);
     }
@@ -34,14 +36,13 @@ class OnboardingNotifier extends Notifier<OnboardingState> {
   }
 
   Future<void> requestPermissions() async {
+    if (kIsWeb) return;
     try {
       final locationStatus = await Permission.locationWhenInUse.request();
-      final notifStatus = await Permission.notification.request();
+      if (!ref.mounted) return;
 
-      // Request always-on location if basic was granted
-      if (locationStatus.isGranted) {
-        await Permission.locationAlways.request();
-      }
+      final notifStatus = await Permission.notification.request();
+      if (!ref.mounted) return;
 
       state = state.copyWith(
         locationGranted: locationStatus.isGranted,
@@ -57,27 +58,38 @@ class OnboardingNotifier extends Notifier<OnboardingState> {
     state = state.copyWith(isSubmitting: true, errorMessage: null);
     try {
       final user = ref.read(authStateProvider).value;
-      if (user == null) throw Exception('No authenticated user');
+      if (user == null) {
+        if (!ref.mounted) return;
+        state = state.copyWith(
+          isSubmitting: false,
+          errorMessage: 'Please sign in again to complete setup.',
+        );
+        return;
+      }
 
       final profileRepo = ref.read(profileRepositoryProvider);
       final result = await profileRepo.updateProfile(
         uid: user.id,
-        displayName: state.firstName,
+        displayName: state.firstName.trim(),
         tier: state.tier,
         identityGoal: state.motivation,
         weeklyRhythmTarget: state.weeklyRhythmTarget,
         onboardingComplete: true,
       );
+      if (!ref.mounted) return;
 
       if (result.isFailure) {
         state = state.copyWith(
           isSubmitting: false,
           errorMessage: result.errorOrThrow,
         );
+      } else {
+        state = state.copyWith(isSubmitting: false, errorMessage: null);
       }
       // Router will navigate to /home automatically via currentProfileProvider
     } catch (e, st) {
       AppCrashReporter.recordError(e, st, reason: 'completeOnboarding');
+      if (!ref.mounted) return;
       state = state.copyWith(
         isSubmitting: false,
         errorMessage: 'Failed to save profile. Please try again.',

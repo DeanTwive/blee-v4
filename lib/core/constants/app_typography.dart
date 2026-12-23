@@ -56,6 +56,14 @@ abstract final class AppTypography {
   );
 
   // Captions & Badges
+  static const TextStyle sectionHeader = TextStyle(
+    fontSize: 12,
+    fontWeight: FontWeight.w700,
+    letterSpacing: 1.0,
+    height: 1.3,
+    color: AppColors.textSecondary,
+  );
+
   static const TextStyle caption = TextStyle(
     fontSize: 12,
     fontWeight: FontWeight.w500,

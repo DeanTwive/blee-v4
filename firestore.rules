@@ -1,0 +1,333 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// This security rules file assumes the following data structures:
+//
+// Collection: runs
+// Document ID: {runId} (UUID v4 or run identifier matching data.runId)
+// Ownership: Strictly private per authenticated, non-anonymous user via `userId`.
+//            Contains sensitive GPS breadcrumb telemetry (location PII).
+// Client Queries Supported:
+//   - collection('runs').where('userId', isEqualTo: uid).orderBy('endedAt', descending: true).limit(50)
+//   - collection('runs').where('userId', isEqualTo: uid).limit(50)
+//   - collection('runs').doc(runId).set(data, SetOptions(merge: true))
+//   - collection('runs').doc(runId).delete()
+//
+// Fields:
+//   - runId: string (required, 1..128 chars, == document ID, immutable) - Unique run identifier
+//   - userId: string (required, 1..128 chars, == request.auth.uid, immutable) - Owner Firebase Auth UID
+//   - startedAt: int (required, 0..4102444800000) - Run start timestamp in epoch milliseconds
+//   - endedAt: int (required, >= startedAt, <= 4102444800000) - Run end timestamp in epoch milliseconds
+//   - distanceMeters: number (required, 0..1000000) - Total distance covered in meters
+//   - durationSeconds: int (required, 0..604800) - Total elapsed duration in seconds
+//   - movingSeconds: int (required, 0..604800) - Total moving duration in seconds
+//   - avgPaceSecondsPerKm: number (required, 0..1000000) - Average pace in seconds per km
+//   - peakKmPaceSecondsPerKm: number | null (optional/nullable, 0..1000000) - Fastest split pace
+//   - peakKmIndex: int | null (optional/nullable, 0..1000) - 1-based index of fastest kilometer
+//   - elevationGainMeters: number (required, 0..100000) - Cumulative elevation gain in meters
+//   - elevationLossMeters: number (required, 0..100000) - Cumulative elevation loss in meters
+//   - totalSteps: int (required, 0..1000000) - Total step count
+//   - avgCadenceSpm: number (required, 0..500) - Average cadence in steps per minute
+//   - avgStepLengthMeters: number (required, 0..100) - Average stride/step length in meters
+//   - estimatedCalories: number (required, 0..100000) - Estimated calories burned (kcal)
+//   - splits: list<map> (required, max 200 items) - Per-kilometer split records
+//   - rpe: int | null (optional/nullable, 1..10) - Rate of Perceived Exertion
+//   - breadcrumbs: list<map> (required, max 2000 items) - Decimated GPS route telemetry points
+//   - title: string | null (optional/nullable, 0..120 chars) - Custom activity title
+//   - imagePath: string | null (optional/nullable, 0..1024 chars) - Local/remote cover photo reference
+//   - updatedAt: timestamp (required, == request.time) - Server timestamp set via FieldValue.serverTimestamp()
+//   - source: string (required, == 'blee_tracker') - Client application source tag
+//
+// Note: `imageBase64` is intentionally excluded from Firestore storage to prevent document bloat / DoS.
+// Note: Anonymous Firebase Auth sessions are denied cloud persistence and remain local-only until sign-in.
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Require an authenticated, non-anonymous Firebase Auth user.
+    function isAuthenticated() {
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+
+    // Check if the authenticated user matches the specified userId.
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Check if the authenticated user owns the existing document via `userId`.
+    // Kept query-analyzer friendly so Firestore statically proves `where('userId', '==', uid)` queries.
+    function isDocOwner() {
+      return isAuthenticated()
+        && resource.data.userId == request.auth.uid;
+    }
+
+    // Verify ownership field matches caller UID on create.
+    function uidUnchanged() {
+      return 'userId' in request.resource.data
+        && request.resource.data.userId == request.auth.uid;
+    }
+
+    // Verify ownership field cannot be reassigned on update.
+    function uidNotModified() {
+      return 'userId' in request.resource.data
+        && request.resource.data.userId == resource.data.userId;
+    }
+
+    // Validate required fields exist in the resulting document.
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate the resulting document contains only schema-defined fields.
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate immutable fields have not changed on update.
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate list type and maximum size bound.
+    function isValidList(listVal, maxSize) {
+      return listVal is list && listVal.size() <= maxSize;
+    }
+
+    // Validate required integer within inclusive bounds.
+    function isIntInRange(val, minVal, maxVal) {
+      return val is int && val >= minVal && val <= maxVal;
+    }
+
+    // Validate required number (int or float) within inclusive bounds.
+    function isNumberInRange(val, minVal, maxVal) {
+      return val is number && val >= minVal && val <= maxVal;
+    }
+
+    // Validate optional or nullable string within length bounds.
+    function isNullableString(data, field, minLen, maxLen) {
+      return !(field in data)
+        || data[field] == null
+        || (data[field] is string
+            && data[field].size() >= minLen
+            && data[field].size() <= maxLen);
+    }
+
+    // Validate optional or nullable integer within inclusive bounds.
+    function isNullableIntInRange(data, field, minVal, maxVal) {
+      return !(field in data)
+        || data[field] == null
+        || isIntInRange(data[field], minVal, maxVal);
+    }
+
+    // Validate optional or nullable number (int or float) within inclusive bounds.
+    function isNullableNumberInRange(data, field, minVal, maxVal) {
+      return !(field in data)
+        || data[field] == null
+        || isNumberInRange(data[field], minVal, maxVal);
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update rules)
+    // ===============================================================
+
+    // Validate structure and bounds of a serialized BreadcrumbPoint map.
+    function isValidBreadcrumbPoint(pt) {
+      return pt is map
+        && pt.keys().hasOnly([
+          'run_id',
+          'epoch_id',
+          'latitude',
+          'longitude',
+          'altitude',
+          'accuracy',
+          'doppler_speed',
+          'hardware_steps',
+          'monotonic_ms',
+          'timestamp',
+          'is_rejected',
+          'rejection_reason'
+        ])
+        && pt.keys().hasAll([
+          'run_id',
+          'epoch_id',
+          'latitude',
+          'longitude',
+          'accuracy',
+          'monotonic_ms',
+          'timestamp',
+          'is_rejected'
+        ])
+        && pt.run_id is string && pt.run_id.size() <= 128
+        && isIntInRange(pt.epoch_id, 0, 1000000)
+        && isNumberInRange(pt.latitude, -90, 90)
+        && isNumberInRange(pt.longitude, -180, 180)
+        && isNullableNumberInRange(pt, 'altitude', -1000, 20000)
+        && isNumberInRange(pt.accuracy, 0, 100000)
+        && isNullableNumberInRange(pt, 'doppler_speed', -10, 200)
+        && isNullableIntInRange(pt, 'hardware_steps', 0, 1000000)
+        && isIntInRange(pt.monotonic_ms, 0, 604800000)
+        && isIntInRange(pt.timestamp, 0, 4102444800000)
+        && pt.is_rejected is int && (pt.is_rejected == 0 || pt.is_rejected == 1)
+        && isNullableString(pt, 'rejection_reason', 0, 128);
+    }
+
+    // Validate structure and bounds of a serialized RunSplit map.
+    function isValidRunSplit(split) {
+      return split is map
+        && split.keys().hasOnly([
+          'kilometer',
+          'split_duration_seconds',
+          'avg_pace_seconds_per_km',
+          'gap_seconds_per_km',
+          'elevation_change_meters',
+          'avg_cadence_spm'
+        ])
+        && split.keys().hasAll([
+          'kilometer',
+          'split_duration_seconds',
+          'avg_pace_seconds_per_km',
+          'elevation_change_meters'
+        ])
+        && isIntInRange(split.kilometer, 1, 1000)
+        && isIntInRange(split.split_duration_seconds, 0, 86400)
+        && isNumberInRange(split.avg_pace_seconds_per_km, 0, 1000000)
+        && isNullableNumberInRange(split, 'gap_seconds_per_km', 0, 1000000)
+        && isNumberInRange(split.elevation_change_meters, -20000, 20000)
+        && isNullableNumberInRange(split, 'avg_cadence_spm', 0, 500);
+    }
+
+    // Comprehensive validator for a `runs/{runId}` document.
+    // Must be called on BOTH `create` and `update` to prevent Update Bypass attacks.
+    function isValidRun(data, runId) {
+      return hasOnlyAllowedFields([
+          'runId',
+          'userId',
+          'startedAt',
+          'endedAt',
+          'distanceMeters',
+          'durationSeconds',
+          'movingSeconds',
+          'avgPaceSecondsPerKm',
+          'peakKmPaceSecondsPerKm',
+          'peakKmIndex',
+          'elevationGainMeters',
+          'elevationLossMeters',
+          'totalSteps',
+          'avgCadenceSpm',
+          'avgStepLengthMeters',
+          'estimatedCalories',
+          'splits',
+          'rpe',
+          'breadcrumbs',
+          'title',
+          'imagePath',
+          'updatedAt',
+          'source'
+        ])
+        && hasRequiredFields([
+          'runId',
+          'userId',
+          'startedAt',
+          'endedAt',
+          'distanceMeters',
+          'durationSeconds',
+          'movingSeconds',
+          'avgPaceSecondsPerKm',
+          'elevationGainMeters',
+          'elevationLossMeters',
+          'totalSteps',
+          'avgCadenceSpm',
+          'avgStepLengthMeters',
+          'estimatedCalories',
+          'splits',
+          'breadcrumbs',
+          'updatedAt',
+          'source'
+        ])
+        // Identity and document ID binding
+        && data.runId is string
+        && data.runId.size() >= 1 && data.runId.size() <= 128
+        && data.runId == runId
+        && data.userId is string
+        && data.userId.size() >= 1 && data.userId.size() <= 128
+        && data.userId == request.auth.uid
+        // Timestamps & chronological integrity
+        && isIntInRange(data.startedAt, 0, 4102444800000)
+        && isIntInRange(data.endedAt, data.startedAt, 4102444800000)
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time
+        // Core telemetry metrics with strict type & range bounds
+        && isNumberInRange(data.distanceMeters, 0, 1000000)
+        && isIntInRange(data.durationSeconds, 0, 604800)
+        && isIntInRange(data.movingSeconds, 0, 604800)
+        && isNumberInRange(data.avgPaceSecondsPerKm, 0, 1000000)
+        && isNullableNumberInRange(data, 'peakKmPaceSecondsPerKm', 0, 1000000)
+        && isNullableIntInRange(data, 'peakKmIndex', 0, 1000)
+        && isNumberInRange(data.elevationGainMeters, 0, 100000)
+        && isNumberInRange(data.elevationLossMeters, 0, 100000)
+        && isIntInRange(data.totalSteps, 0, 1000000)
+        && isNumberInRange(data.avgCadenceSpm, 0, 500)
+        && isNumberInRange(data.avgStepLengthMeters, 0, 100)
+        && isNumberInRange(data.estimatedCalories, 0, 100000)
+        // Optional user annotations with strict size/range limits
+        && isNullableIntInRange(data, 'rpe', 1, 10)
+        && isNullableString(data, 'title', 0, 120)
+        && isNullableString(data, 'imagePath', 0, 1024)
+        // Client source tag
+        && data.source is string
+        && data.source == 'blee_tracker'
+        // Bounded arrays with boundary-element schema inspection
+        && isValidList(data.splits, 200)
+        && (data.splits.size() == 0
+            || (isValidRunSplit(data.splits[0])
+                && isValidRunSplit(data.splits[data.splits.size() - 1])))
+        && isValidList(data.breadcrumbs, 2000)
+        && (data.breadcrumbs.size() == 0
+            || (isValidBreadcrumbPoint(data.breadcrumbs[0])
+                && isValidBreadcrumbPoint(data.breadcrumbs[data.breadcrumbs.size() - 1])));
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /runs/{runId} {
+      // Owner-only read (supports `get` and `where('userId', isEqualTo: uid)` queries
+      // with `orderBy('endedAt', descending: true)` and `limit(50)`).
+      allow read: if isDocOwner();
+
+      // Authenticated non-anonymous users may create runs scoped strictly to their own UID.
+      allow create: if isAuthenticated()
+        && uidUnchanged()
+        && isValidRun(request.resource.data, runId);
+
+      // Owner-only update with immutable identity fields (`userId`, `runId`) and full
+      // schema re-validation (supports `set(..., SetOptions(merge: true))`).
+      allow update: if isDocOwner()
+        && uidNotModified()
+        && areImmutableFieldsUnchanged(['userId', 'runId'])
+        && isValidRun(request.resource.data, runId);
+
+      // Owner-only delete.
+      allow delete: if isDocOwner();
+    }
+
+    // ===============================================================
+    // Default Deny Fallback
+    // ===============================================================
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

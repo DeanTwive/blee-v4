@@ -14,7 +14,7 @@ class StepPermissions extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final state = ref.watch(onboardingNotifierProvider);
 
-    return Padding(
+    return SingleChildScrollView(
       padding: AppSpacing.screenPadding,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -48,7 +48,7 @@ class StepPermissions extends ConsumerWidget {
           const SizedBox(height: AppSpacing.md),
           _PermissionCard(
             icon: Icons.notifications_rounded,
-            iconColor: AppColors.electricCobalt,
+            iconColor: AppColors.electricCobaltText,
             title: 'Notifications',
             description:
                 'Receive reminders 2 hours before group runs and '
@@ -61,7 +61,7 @@ class StepPermissions extends ConsumerWidget {
           ElevatedButton.icon(
             style: ElevatedButton.styleFrom(
               backgroundColor: AppColors.safetyOrange,
-              foregroundColor: Colors.white,
+              foregroundColor: AppColors.onPrimary,
               minimumSize: const Size.fromHeight(AppSpacing.minTouchTarget),
             ),
             icon: const Icon(Icons.check_circle_outline_rounded, size: 20),
@@ -77,13 +77,18 @@ class StepPermissions extends ConsumerWidget {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  const Icon(Icons.check_circle_rounded,
-                      color: AppColors.success, size: 18),
+                  const Icon(
+                    Icons.check_circle_rounded,
+                    color: AppColors.success,
+                    size: 18,
+                  ),
                   const SizedBox(width: AppSpacing.xs),
-                  Text(
-                    'All permissions granted!',
-                    style: AppTypography.bodyMedium.copyWith(
-                      color: AppColors.success,
+                  Flexible(
+                    child: Text(
+                      'All permissions granted!',
+                      style: AppTypography.bodyMedium.copyWith(
+                        color: AppColors.success,
+                      ),
                     ),
                   ),
                 ],
@@ -142,11 +147,20 @@ class _PermissionCard extends StatelessWidget {
               children: [
                 Row(
                   children: [
-                    Text(title, style: AppTypography.titleMedium.copyWith(fontSize: 15)),
+                    Flexible(
+                      child: Text(
+                        title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTypography.titleMedium.copyWith(fontSize: 15),
+                      ),
+                    ),
                     const SizedBox(width: AppSpacing.xs),
                     Container(
                       padding: const EdgeInsets.symmetric(
-                          horizontal: AppSpacing.xs, vertical: 2),
+                        horizontal: AppSpacing.xs,
+                        vertical: 2,
+                      ),
                       decoration: BoxDecoration(
                         color: iconColor.withValues(alpha: 0.15),
                         borderRadius: BorderRadius.circular(AppSpacing.radiusFull),
@@ -167,12 +181,17 @@ class _PermissionCard extends StatelessWidget {
                   const SizedBox(height: AppSpacing.xs),
                   Row(
                     children: [
-                      const Icon(Icons.check_rounded,
-                          color: AppColors.success, size: 14),
+                      const Icon(
+                        Icons.check_rounded,
+                        color: AppColors.success,
+                        size: 14,
+                      ),
                       const SizedBox(width: AppSpacing.xxs),
-                      Text('Granted',
-                          style: AppTypography.caption
-                              .copyWith(color: AppColors.success)),
+                      Text(
+                        'Granted',
+                        style: AppTypography.caption
+                            .copyWith(color: AppColors.success),
+                      ),
                     ],
                   ),
                 ],

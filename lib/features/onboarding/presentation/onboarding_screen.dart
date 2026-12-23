@@ -75,56 +75,74 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
               // ── Progress bar + back button ────────────────────────────────
               Padding(
                 padding: const EdgeInsets.symmetric(
-                  horizontal: AppSpacing.md,
-                  vertical: AppSpacing.sm,
+                  horizontal: AppSpacing.sm,
+                  vertical: AppSpacing.xs,
                 ),
                 child: Row(
                   children: [
                     if (state.currentStep > 0)
-                      GestureDetector(
-                        onTap: _handleBack,
-                        child: const Padding(
-                          padding: EdgeInsets.only(right: AppSpacing.sm),
-                          child: Icon(Icons.arrow_back_rounded,
-                              color: AppColors.textSecondary, size: 22),
+                      IconButton(
+                        onPressed: _handleBack,
+                        tooltip: 'Previous step',
+                        constraints: const BoxConstraints(
+                          minWidth: AppSpacing.minTouchTarget,
+                          minHeight: AppSpacing.minTouchTarget,
                         ),
-                      ),
+                        icon: const Icon(
+                          Icons.arrow_back_rounded,
+                          color: AppColors.textSecondary,
+                          size: 22,
+                        ),
+                      )
+                    else
+                      const SizedBox(width: AppSpacing.xs),
                     Expanded(
-                      child: Row(
-                        children: List.generate(7, (index) {
-                          final isCurrent = index == state.currentStep;
-                          final isReached = index <= state.currentStep;
-                          return Expanded(
-                            child: AnimatedContainer(
-                              duration: const Duration(milliseconds: 250),
-                              height: 4,
-                              margin: const EdgeInsets.symmetric(horizontal: 2),
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(AppSpacing.radiusFull),
-                                color: isReached
-                                    ? AppColors.primary
-                                    : AppColors.surfaceBorder,
-                                boxShadow: isCurrent
-                                    ? [
-                                        BoxShadow(
-                                          color: AppColors.primary.withValues(alpha: 0.6),
-                                          blurRadius: 6,
-                                          spreadRadius: 1,
-                                        ),
-                                      ]
-                                    : null,
+                      child: Semantics(
+                        label: 'Step ${state.currentStep + 1} of 7',
+                        excludeSemantics: true,
+                        child: Row(
+                          children: List.generate(7, (index) {
+                            final isCurrent = index == state.currentStep;
+                            final isReached = index <= state.currentStep;
+                            return Expanded(
+                              child: AnimatedContainer(
+                                duration: const Duration(milliseconds: 250),
+                                height: 4,
+                                margin: const EdgeInsets.symmetric(horizontal: 2),
+                                decoration: BoxDecoration(
+                                  borderRadius:
+                                      BorderRadius.circular(AppSpacing.radiusFull),
+                                  color: isReached
+                                      ? AppColors.primary
+                                      : AppColors.surfaceBorder,
+                                  boxShadow: isCurrent
+                                      ? [
+                                          BoxShadow(
+                                            color: AppColors.primary
+                                                .withValues(alpha: 0.6),
+                                            blurRadius: 6,
+                                            spreadRadius: 1,
+                                          ),
+                                        ]
+                                      : null,
+                                ),
                               ),
-                            ),
-                          );
-                        }),
+                            );
+                          }),
+                        ),
                       ),
                     ),
                     const SizedBox(width: AppSpacing.sm),
-                    Text(
-                      '${state.currentStep + 1} / 7',
-                      style: AppTypography.caption.copyWith(
-                        fontWeight: FontWeight.w700,
-                        color: AppColors.primary,
+                    ExcludeSemantics(
+                      child: Padding(
+                        padding: const EdgeInsets.only(right: AppSpacing.xs),
+                        child: Text(
+                          '${state.currentStep + 1} / 7',
+                          style: AppTypography.caption.copyWith(
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.primary,
+                          ),
+                        ),
                       ),
                     ),
                   ],
@@ -160,19 +178,19 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     if (state.errorMessage != null)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: AppSpacing.sm),
-                        child: Text(
-                          state.errorMessage!,
-                          style:
-                              AppTypography.bodyMedium.copyWith(color: AppColors.danger),
-                          textAlign: TextAlign.center,
+                      Semantics(
+                        liveRegion: true,
+                        child: Padding(
+                          padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+                          child: Text(
+                            state.errorMessage!,
+                            style: AppTypography.bodyMedium
+                                .copyWith(color: AppColors.dangerText),
+                            textAlign: TextAlign.center,
+                          ),
                         ),
                       ),
                     BouncyPressable(
-                      onTap: (!state.canAdvance || state.isSubmitting)
-                          ? null
-                          : _handleNext,
                       child: ElevatedButton(
                         onPressed: (!state.canAdvance || state.isSubmitting)
                             ? null
@@ -187,7 +205,9 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                                 ),
                               )
                             : Text(
-                                state.currentStep == 6 ? "I'M A BLEE RUNNER" : 'CONTINUE',
+                                state.currentStep == 6
+                                    ? "I'M A BLEE RUNNER"
+                                    : 'CONTINUE',
                                 style: const TextStyle(fontWeight: FontWeight.w800),
                               ),
                       ),

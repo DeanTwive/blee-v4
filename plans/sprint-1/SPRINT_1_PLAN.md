@@ -1,6 +1,6 @@
 # 🐝 BLEE — Sprint 1 Plan
 ### Core MVP: Auth · Onboarding · GPS Tracker · Run Receipt
-**Weeks 9–12** · Based on [`BLEE_DEV_PLAN.md`](../../BLEE_DEV_PLAN.md) · [`MASTER_PLAN.md`](../MASTER_PLAN.md)
+**Weeks 9–12** · Based on [`BLEE_DEV_PLAN.md`](../BLEE_DEV_PLAN.md) · [`MASTER_PLAN.md`](../MASTER_PLAN.md)
 
 ---
 

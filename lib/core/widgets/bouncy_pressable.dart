@@ -3,6 +3,12 @@ import 'package:flutter/services.dart';
 
 /// Elite micro-interaction widget: delivers tactile physical spring compression
 /// and subtle haptics on press down, elevating UI feel to Apple/Nike standards.
+///
+/// - When [onTap] is `null` (e.g., wrapping a Material button), uses a
+///   non-competing [Listener] so it never fights the gesture arena or
+///   double-fires callbacks.
+/// - When [onTap] is non-null (e.g., a standalone tappable card), wraps a
+///   [GestureDetector] in [Semantics] (`button: true`) and invokes [onTap].
 class BouncyPressable extends StatefulWidget {
   final Widget child;
   final VoidCallback? onTap;
@@ -26,7 +32,7 @@ class BouncyPressable extends StatefulWidget {
 class _BouncyPressableState extends State<BouncyPressable>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
-  late final Animation<double> _scaleAnimation;
+  late final CurvedAnimation _scaleAnimation;
 
   @override
   void initState() {
@@ -48,45 +54,72 @@ class _BouncyPressableState extends State<BouncyPressable>
 
   @override
   void dispose() {
+    _scaleAnimation.dispose();
     _controller.dispose();
     super.dispose();
   }
 
-  void _onTapDown(TapDownDetails details) {
-    if (widget.onTap == null) return;
+  void _onPressDown() {
     if (widget.enableHaptics) {
       HapticFeedback.lightImpact();
     }
     _controller.reverse();
   }
 
-  void _onTapUp(TapUpDetails details) {
-    if (widget.onTap == null) return;
-    _controller.forward();
-    widget.onTap?.call();
-  }
-
-  void _onTapCancel() {
-    if (widget.onTap == null) return;
+  void _onPressUp() {
     _controller.forward();
   }
 
   @override
   Widget build(BuildContext context) {
-    if (widget.onTap == null) return widget.child;
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
 
-    return GestureDetector(
-      onTapDown: _onTapDown,
-      onTapUp: _onTapUp,
-      onTapCancel: _onTapCancel,
-      behavior: HitTestBehavior.opaque,
-      child: AnimatedBuilder(
-        animation: _scaleAnimation,
-        builder: (context, child) => Transform.scale(
-          scale: _scaleAnimation.value,
-          child: child,
+    if (disableAnimations) {
+      if (widget.onTap == null) return widget.child;
+      return Semantics(
+        button: true,
+        enabled: true,
+        child: GestureDetector(
+          onTap: () {
+            if (widget.enableHaptics) {
+              HapticFeedback.lightImpact();
+            }
+            widget.onTap?.call();
+          },
+          behavior: HitTestBehavior.opaque,
+          child: widget.child,
         ),
-        child: widget.child,
+      );
+    }
+
+    final animatedChild = AnimatedBuilder(
+      animation: _scaleAnimation,
+      builder: (context, child) => Transform.scale(
+        scale: _scaleAnimation.value,
+        child: child,
+      ),
+      child: widget.child,
+    );
+
+    if (widget.onTap == null) {
+      return Listener(
+        onPointerDown: (_) => _onPressDown(),
+        onPointerUp: (_) => _onPressUp(),
+        onPointerCancel: (_) => _onPressUp(),
+        child: animatedChild,
+      );
+    }
+
+    return Semantics(
+      button: true,
+      enabled: true,
+      child: GestureDetector(
+        onTap: widget.onTap,
+        onTapDown: (_) => _onPressDown(),
+        onTapUp: (_) => _onPressUp(),
+        onTapCancel: _onPressUp,
+        behavior: HitTestBehavior.opaque,
+        child: animatedChild,
       ),
     );
   }

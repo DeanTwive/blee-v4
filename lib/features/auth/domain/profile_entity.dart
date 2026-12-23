@@ -107,10 +107,27 @@ class ProfileEntity {
           id == other.id &&
           displayName == other.displayName &&
           username == other.username &&
+          email == other.email &&
           tier == other.tier &&
+          identityGoal == other.identityGoal &&
+          weeklyRhythmTarget == other.weeklyRhythmTarget &&
+          rhythmWeeks == other.rhythmWeeks &&
+          city == other.city &&
+          avatarUrl == other.avatarUrl &&
           onboardingComplete == other.onboardingComplete;
 
   @override
-  int get hashCode =>
-      id.hashCode ^ displayName.hashCode ^ username.hashCode ^ tier.hashCode;
+  int get hashCode => Object.hash(
+        id,
+        displayName,
+        username,
+        email,
+        tier,
+        identityGoal,
+        weeklyRhythmTarget,
+        rhythmWeeks,
+        city,
+        avatarUrl,
+        onboardingComplete,
+      );
 }

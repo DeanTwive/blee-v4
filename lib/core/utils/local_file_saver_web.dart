@@ -14,6 +14,9 @@ Future<String> saveImageBytesLocally({
   html.document.body?.children.add(anchor);
   anchor.click();
   html.document.body?.children.remove(anchor);
-  html.Url.revokeObjectUrl(url);
+  Future<void>.delayed(
+    const Duration(seconds: 1),
+    () => html.Url.revokeObjectUrl(url),
+  );
   return 'Saved to Downloads';
 }

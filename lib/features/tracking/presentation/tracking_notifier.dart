@@ -1,15 +1,16 @@
 import 'dart:async';
 import 'dart:math' as math;
-import '../../../core/utils/crash_reporter.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:uuid/uuid.dart';
+import '../../../core/utils/crash_reporter.dart';
 import '../data/gps_filter.dart';
 import '../data/gps_repository.dart';
 import '../data/step_cadence_repository.dart';
-import '../domain/run_summary_entity.dart';
 import '../domain/run_history_provider.dart';
+import '../domain/run_summary_entity.dart';
+import '../domain/tracking_preferences_provider.dart';
 
 final trackingNotifierProvider =
     NotifierProvider<TrackingNotifier, TrackingState>(TrackingNotifier.new);
@@ -25,13 +26,14 @@ class TrackingNotifier extends Notifier<TrackingState> {
 
   // Monotonic time tracking
   final Stopwatch _monotonicStopwatch = Stopwatch();
+  int _elapsedOffsetMs = 0;
   int _movingMs = 0;
   int _lastMovingTickMs = 0;
   int _epochId = 0;
 
   // Telemetry smoothing & auto-pause state
   double _smoothedSpeedMps = 0.0;
-  int _consecutiveSlowSeconds = 0;
+  double _consecutiveSlowSeconds = 0.0;
   bool _isAutoPaused = false;
 
   // Distance & coordinate memory
@@ -45,15 +47,15 @@ class TrackingNotifier extends Notifier<TrackingState> {
   double _cumulativeGainMeters = 0.0;
   double _cumulativeLossMeters = 0.0;
 
-  // Rolling Pace Window & Smooth Damped Pace Tracking
-  final List<({double distance, int timestampMs})> _rollingPaceWindow = [];
+  // Fix timing & Smooth Damped Pace Tracking
   int? _lastFixMonotonicMs;
   double _currentDampedLivePace = 0.0;
 
   // Splits tracking
+  int _baseCompletedKm = 0;
   double _lastSplitDistanceMeters = 0.0;
   int _lastSplitMovingMs = 0;
-  double _lastSplitAltitude = 0.0;
+  double? _lastSplitAltitude;
   final List<RunSplit> _splits = [];
 
   // Batch checkpointing buffer
@@ -61,6 +63,7 @@ class TrackingNotifier extends Notifier<TrackingState> {
 
   // Kinematics & Energy
   double _cumulativeCalories = 0.0;
+  int _recoveredStepsOffset = 0;
   int _totalSteps = 0;
   double _currentCadenceSpm = 0.0;
   double _avgCadenceSpm = 0.0;
@@ -83,6 +86,7 @@ class TrackingNotifier extends Notifier<TrackingState> {
     _epochId = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     ref.onDispose(_cleanup);
     Future.microtask(() {
+      if (!ref.mounted) return;
       checkUnfinishedRun();
       _fetchInitialLocation();
     });
@@ -90,6 +94,7 @@ class TrackingNotifier extends Notifier<TrackingState> {
   }
 
   Future<void> _fetchInitialLocation() async {
+    if (!ref.mounted) return;
     try {
       final pos = await _gpsRepo.getCurrentPosition();
       if (pos != null && ref.mounted && state.status == TrackingStatus.idle) {
@@ -98,29 +103,37 @@ class TrackingNotifier extends Notifier<TrackingState> {
           lastKnownLongitude: pos.longitude,
         );
       }
-    } catch (_) {
-      // Silently ignore if location cannot be fetched while idle
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('[TrackingNotifier] Initial location fetch skipped: $e');
+      }
     }
   }
 
   // ── Cold-Boot Recovery ───────────────────────────────────────────────────────
 
   Future<void> checkUnfinishedRun() async {
+    if (!ref.mounted) return;
     try {
       final unfinished = await _gpsRepo.getUnfinishedRun();
       if (!ref.mounted) return;
       if (unfinished != null && state.status == TrackingStatus.idle) {
         state = state.copyWith(unfinishedRun: unfinished);
       }
-    } catch (_) {
-      // Silently handle database lock/init race conditions on startup
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('[TrackingNotifier] Unfinished run check failed: $e');
+      }
     }
   }
 
   /// Cold-Boot Recovery: Finalizes and converts an interrupted run into a RunSummaryEntity.
   Future<RunSummaryEntity?> recoverAndFinishRun(String runId) async {
     final points = await _gpsRepo.getBreadcrumbs(runId);
+    if (!ref.mounted) return null;
     final unfinished = await _gpsRepo.getUnfinishedRun();
+    if (!ref.mounted) return null;
+
     final distanceMeters = (unfinished?['distance_meters'] as num?)?.toDouble() ?? 0.0;
     final movingMs = (unfinished?['moving_ms'] as int?) ?? 0;
     final elapsedMs = (unfinished?['elapsed_ms'] as int?) ?? movingMs;
@@ -144,23 +157,28 @@ class TrackingNotifier extends Notifier<TrackingState> {
         totalSteps: steps,
       );
     } catch (e, st) {
-      debugPrint('[recoverAndFinishRun] DB update error: $e');
+      if (kDebugMode) {
+        debugPrint('[recoverAndFinishRun] DB update error: $e');
+      }
       AppCrashReporter.recordError(e, st, reason: 'recoverAndFinishRun_db_error');
     }
 
+    if (!ref.mounted) return null;
     state = state.copyWith(clearUnfinishedRun: true);
 
     // Recompute elevation gain from breadcrumbs using 2.0m hysteresis
     double gain = 0.0;
     double loss = 0.0;
     if (points.length >= 2) {
-      double anchor = points.first.altitude ?? 0.0;
+      double? anchor;
       for (final p in points) {
-        if (p.altitude == null) continue;
+        final alt = p.altitude;
+        if (alt == null || !alt.isFinite) continue;
+        anchor ??= alt;
         final (g, l, newAnchor) = GpsFilter.calculateAnchorElevationGain(
           anchorAltitude: anchor,
-          currentAltitude: p.altitude!,
-          hysteresisThresholdMeters: 2.0,
+          currentAltitude: alt,
+          hysteresisThresholdMeters: GpsFilter.elevationAnchorHysteresisMeters,
         );
         gain += g;
         loss += l;
@@ -174,7 +192,9 @@ class TrackingNotifier extends Notifier<TrackingState> {
         peakResult = GpsFilter.findPeakKm(points);
       }
     } catch (e) {
-      debugPrint('[recoverAndFinishRun] findPeakKm calculation skipped: $e');
+      if (kDebugMode) {
+        debugPrint('[recoverAndFinishRun] findPeakKm calculation skipped: $e');
+      }
     }
 
     final avgPace = (movingSec > 0 && distanceMeters >= 10.0)
@@ -206,12 +226,18 @@ class TrackingNotifier extends Notifier<TrackingState> {
     );
 
     // Auto-persist immediately to runner history and local storage
-    try {
-      ref.read(runHistoryNotifierProvider.notifier).addRun(summary);
-      debugPrint('[recoverAndFinishRun] Run $runId auto-persisted to history.');
-    } catch (e, st) {
-      debugPrint('[recoverAndFinishRun] Error auto-persisting run $runId: $e');
-      AppCrashReporter.recordError(e, st, reason: 'recover_auto_persist_error');
+    if (ref.mounted) {
+      try {
+        ref.read(runHistoryNotifierProvider.notifier).addRun(summary);
+        if (kDebugMode) {
+          debugPrint('[recoverAndFinishRun] Run $runId auto-persisted to history.');
+        }
+      } catch (e, st) {
+        if (kDebugMode) {
+          debugPrint('[recoverAndFinishRun] Error auto-persisting run $runId: $e');
+        }
+        AppCrashReporter.recordError(e, st, reason: 'recover_auto_persist_error');
+      }
     }
 
     return summary;
@@ -220,25 +246,41 @@ class TrackingNotifier extends Notifier<TrackingState> {
   /// Cold-Boot Recovery: Resumes tracking an interrupted run seamlessly.
   Future<void> resumeInterruptedRun(String runId) async {
     final points = await _gpsRepo.getBreadcrumbs(runId);
+    if (!ref.mounted) return;
     final unfinished = await _gpsRepo.getUnfinishedRun();
+    if (!ref.mounted) return;
+
     final distanceMeters = (unfinished?['distance_meters'] as num?)?.toDouble() ?? 0.0;
     final movingMs = (unfinished?['moving_ms'] as int?) ?? 0;
     final elapsedMs = (unfinished?['elapsed_ms'] as int?) ?? movingMs;
     final steps = (unfinished?['total_steps'] as int?) ?? 0;
 
+    _cleanup();
     _resetTelemetryVariables();
+
+    // Preserve recovered elapsed time, moving time, steps, and completed 1km split baseline
+    _elapsedOffsetMs = elapsedMs;
     _movingMs = movingMs;
+    _recoveredStepsOffset = steps;
     _totalSteps = steps;
+    _baseCompletedKm = distanceMeters ~/ 1000;
+    _lastSplitDistanceMeters = _baseCompletedKm * 1000.0;
+    _lastSplitMovingMs = movingMs;
 
     // Recovery Gap Rule: Discontinuous straight-line jump across crash is strictly omitted from distance
     _lastValidLat = null;
     _lastValidLng = null;
     if (points.isNotEmpty) {
-      _anchorAltitude = points.last.altitude;
+      final lastAlt = points.last.altitude;
+      if (lastAlt != null && lastAlt.isFinite) {
+        _anchorAltitude = lastAlt;
+        _lastSplitAltitude = lastAlt;
+      }
     }
 
     _epochId = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     _monotonicStopwatch.start();
+    _lastMovingTickMs = _monotonicStopwatch.elapsedMilliseconds;
     _startOneSecondTimer();
     _startStepTracking();
     _startPositionStream();
@@ -254,26 +296,31 @@ class TrackingNotifier extends Notifier<TrackingState> {
       breadcrumbs: points,
     );
 
-    await _gpsRepo.logEvent(RunEvent(
-      runId: runId,
-      epochId: _epochId,
-      eventType: 'paused_gap',
-      monotonicMs: _monotonicStopwatch.elapsedMilliseconds,
-      timestamp: DateTime.now(),
-      extraJson: '{"resumed_from_crash": true, "suppressed_gap_distance": true}',
-    ));
+    try {
+      await _gpsRepo.logEvent(RunEvent(
+        runId: runId,
+        epochId: _epochId,
+        eventType: 'paused_gap',
+        monotonicMs: _monotonicStopwatch.elapsedMilliseconds,
+        timestamp: DateTime.now(),
+        extraJson: '{"resumed_from_crash": true, "suppressed_gap_distance": true}',
+      ));
+    } catch (e, st) {
+      AppCrashReporter.recordError(e, st, reason: 'resume_interrupted_log_event_error');
+    }
   }
 
   /// Discards the interrupted run and purges its stored telemetry.
   Future<void> discardUnfinishedRun(String runId) async {
     await _gpsRepo.deleteBreadcrumbs(runId);
+    if (!ref.mounted) return;
     state = state.copyWith(clearUnfinishedRun: true);
   }
 
   // ── Public API ─────────────────────────────────────────────────────────────
 
   Future<void> startRun() async {
-    if (state.isActive) return;
+    if (state.isActive || state.status == TrackingStatus.acquiring) return;
 
     final runId = const Uuid().v4();
     _epochId = DateTime.now().millisecondsSinceEpoch ~/ 1000;
@@ -309,8 +356,10 @@ class TrackingNotifier extends Notifier<TrackingState> {
       return;
     }
 
+    _cleanup();
     _resetTelemetryVariables();
     _monotonicStopwatch.start();
+    _lastMovingTickMs = _monotonicStopwatch.elapsedMilliseconds;
     _startOneSecondTimer();
     _startStepTracking();
     _startPositionStream();
@@ -348,6 +397,7 @@ class TrackingNotifier extends Notifier<TrackingState> {
     _acquisitionTimer?.cancel();
     _acquisitionTimer = Timer(const Duration(milliseconds: 1500), () {
       _acquisitionTimer = null;
+      if (!ref.mounted) return;
       completeAcquisitionAndRun();
     });
   }
@@ -364,50 +414,65 @@ class TrackingNotifier extends Notifier<TrackingState> {
 
   void cancelAcquisition() {
     _cleanup();
+    if (!ref.mounted) return;
     state = const TrackingState(status: TrackingStatus.idle);
   }
 
   void pauseRun() {
     if (state.status != TrackingStatus.running) return;
+    final runId = state.runId;
+    if (runId == null) return;
+
     _positionSub?.pause();
     _isAutoPaused = false;
+    _consecutiveSlowSeconds = 0.0;
 
     state = state.copyWith(status: TrackingStatus.paused, isAutoPaused: false);
 
-    _gpsRepo.logEvent(RunEvent(
-      runId: state.runId!,
+    unawaited(_gpsRepo.logEvent(RunEvent(
+      runId: runId,
       epochId: _epochId,
       eventType: 'manual_pause',
       monotonicMs: _monotonicStopwatch.elapsedMilliseconds,
       timestamp: DateTime.now(),
-    ));
+    )).catchError((Object e, StackTrace st) {
+      AppCrashReporter.recordError(e, st, reason: 'manual_pause_log_error');
+    }));
 
-    _flushBatch();
+    unawaited(_flushBatch(runIdOverride: runId));
   }
 
   void resumeRun() {
     if (state.status != TrackingStatus.paused) return;
+    final runId = state.runId;
+    if (runId == null) return;
+
     _positionSub?.resume();
     _isAutoPaused = false;
+    _consecutiveSlowSeconds = 0.0;
     _lastMovingTickMs = _monotonicStopwatch.elapsedMilliseconds;
+    _lastFixMonotonicMs = _monotonicStopwatch.elapsedMilliseconds;
     _lastValidLat = null;
     _lastValidLng = null;
 
     state = state.copyWith(status: TrackingStatus.running, isAutoPaused: false);
 
-    _gpsRepo.logEvent(RunEvent(
-      runId: state.runId!,
+    unawaited(_gpsRepo.logEvent(RunEvent(
+      runId: runId,
       epochId: _epochId,
       eventType: 'manual_resume',
       monotonicMs: _monotonicStopwatch.elapsedMilliseconds,
       timestamp: DateTime.now(),
-    ));
+    )).catchError((Object e, StackTrace st) {
+      AppCrashReporter.recordError(e, st, reason: 'manual_resume_log_error');
+    }));
   }
 
   Future<RunSummaryEntity?> stopRun() async {
     if (!state.isActive) return null;
+    final runId = state.runId;
+    if (runId == null) return null;
 
-    final runId = state.runId!;
     final breadcrumbs = List<BreadcrumbPoint>.from(state.breadcrumbs);
     final distanceM = state.distanceMeters;
     final movingSec = state.movingSeconds > 0 ? state.movingSeconds : state.elapsedSeconds;
@@ -419,10 +484,12 @@ class TrackingNotifier extends Notifier<TrackingState> {
     final currentAcc = state.currentAccuracyMeters;
 
     _cleanup();
-    _flushBatch();
 
-    // Preserve run data while setting status to stopped so HUD doesn't blank out prematurely
+    // Synchronously transition to stopped BEFORE awaiting I/O to guard against double-tap races
     state = state.copyWith(status: TrackingStatus.stopped);
+
+    // Flush any pending breadcrumbs BEFORE marking the run record 'completed'
+    await _flushBatch(runIdOverride: runId, updateRecord: false);
 
     final startedAt = breadcrumbs.isNotEmpty
         ? breadcrumbs.first.timestamp
@@ -441,7 +508,9 @@ class TrackingNotifier extends Notifier<TrackingState> {
         totalSteps: _totalSteps,
       );
     } catch (e, st) {
-      debugPrint('[stopRun] SQLite updateRunRecord failed: $e');
+      if (kDebugMode) {
+        debugPrint('[stopRun] SQLite updateRunRecord failed: $e');
+      }
       AppCrashReporter.recordError(e, st, reason: 'stopRun_db_error');
     }
 
@@ -468,7 +537,9 @@ class TrackingNotifier extends Notifier<TrackingState> {
         peakResult = GpsFilter.findPeakKm(breadcrumbs);
       }
     } catch (e) {
-      debugPrint('[stopRun] findPeakKm calculation skipped: $e');
+      if (kDebugMode) {
+        debugPrint('[stopRun] findPeakKm calculation skipped: $e');
+      }
     }
 
     final avgPace = (movingSec > 0 && distanceM >= 10.0)
@@ -491,24 +562,32 @@ class TrackingNotifier extends Notifier<TrackingState> {
       avgCadenceSpm: _avgCadenceSpm,
       avgStepLengthMeters: _estimatedStepLengthM,
       estimatedCalories: _cumulativeCalories,
-      splits: List.unmodifiable(_splits),
+      splits: List<RunSplit>.unmodifiable(_splits),
       breadcrumbs: breadcrumbs,
     );
 
     // Auto-persist immediately into runner's history and local storage
-    try {
-      ref.read(runHistoryNotifierProvider.notifier).addRun(summary);
-      debugPrint('[BLEE_DIAG] stopRun: run $runId auto-persisted to history & local storage');
-    } catch (e, st) {
-      debugPrint('[stopRun] Error auto-persisting run $runId: $e');
-      AppCrashReporter.recordError(e, st, reason: 'stopRun_auto_persist_error');
+    if (ref.mounted) {
+      try {
+        ref.read(runHistoryNotifierProvider.notifier).addRun(summary);
+        if (kDebugMode) {
+          debugPrint('[BLEE_DIAG] stopRun: run $runId auto-persisted to history & local storage');
+        }
+      } catch (e, st) {
+        if (kDebugMode) {
+          debugPrint('[stopRun] Error auto-persisting run $runId: $e');
+        }
+        AppCrashReporter.recordError(e, st, reason: 'stopRun_auto_persist_error');
+      }
     }
 
     if (kDebugMode) {
       debugPrint('[BLEE_DIAG] stopRun: finished run=$runId, dist=${distanceM.toStringAsFixed(1)}m, points=${breadcrumbs.length}');
     }
 
-    state = const TrackingState(status: TrackingStatus.stopped);
+    if (ref.mounted) {
+      state = const TrackingState(status: TrackingStatus.stopped);
+    }
     return summary;
   }
 
@@ -520,30 +599,34 @@ class TrackingNotifier extends Notifier<TrackingState> {
     if (runId != null) {
       try {
         await _gpsRepo.deleteBreadcrumbs(runId);
-      } catch (e) {
-        debugPrint('[discardCurrentRun] Error purging run $runId: $e');
+      } catch (e, st) {
+        if (kDebugMode) {
+          debugPrint('[discardCurrentRun] Error purging run $runId: $e');
+        }
+        AppCrashReporter.recordError(e, st, reason: 'discard_current_run_error');
       }
     }
     _resetTelemetryVariables();
+    if (!ref.mounted) return;
     state = const TrackingState(status: TrackingStatus.idle);
   }
 
   /// Resets the tracker back to idle ready-to-run state.
   void resetToIdle() {
     _cleanup();
+    if (!ref.mounted) return;
     state = const TrackingState(status: TrackingStatus.idle);
   }
 
-
-
   /// Starts a synthetic demo run simulating realistic cadence, hills, and splits.
   Future<void> startDemoRun() async {
-    if (state.isActive) return;
+    if (state.isActive || state.status == TrackingStatus.acquiring) return;
     _cleanup();
 
     final runId = const Uuid().v4();
     _resetTelemetryVariables();
     _monotonicStopwatch.start();
+    _lastMovingTickMs = _monotonicStopwatch.elapsedMilliseconds;
 
     state = TrackingState(
       status: TrackingStatus.running,
@@ -557,13 +640,14 @@ class TrackingNotifier extends Notifier<TrackingState> {
     const baseLng = 121.0500;
     const baseAlt = 25.0;
     _anchorAltitude = baseAlt;
+    _lastSplitAltitude = baseAlt;
     _demoStep = 0;
 
     _startOneSecondTimer();
 
     _demoTimer?.cancel();
     _demoTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (state.status != TrackingStatus.running) return;
+      if (!ref.mounted || state.status != TrackingStatus.running) return;
       _demoStep++;
 
       final stepAngle = _demoStep * 0.08;
@@ -579,7 +663,7 @@ class TrackingNotifier extends Notifier<TrackingState> {
       _avgCadenceSpm = 176.0;
       _estimatedStepLengthM = 1.12;
 
-      _handleAltitude(alt, 3.33);
+      final smoothedAlt = _handleAltitude(alt, 3.33);
 
       final point = BreadcrumbPoint(
         runId: runId,
@@ -596,10 +680,10 @@ class TrackingNotifier extends Notifier<TrackingState> {
 
       _pendingTelemetryBatch.add(point);
       if (_pendingTelemetryBatch.length >= 10) {
-        _flushBatch();
+        unawaited(_flushBatch(runIdOverride: runId));
       }
 
-      final livePace = 300.0; // 5:00 min/km
+      const livePace = 300.0; // 5:00 min/km
       final gap = GpsFilter.calculateMinettiGap(
         actualPaceSecondsPerKm: livePace,
         gradientFraction: 0.04,
@@ -613,7 +697,7 @@ class TrackingNotifier extends Notifier<TrackingState> {
       );
 
       // Split check
-      _checkSplit(newDist, alt);
+      _checkSplit(runId, newDist, smoothedAlt);
 
       state = state.copyWith(
         distanceMeters: newDist,
@@ -626,6 +710,7 @@ class TrackingNotifier extends Notifier<TrackingState> {
         averageCadenceSpm: _avgCadenceSpm,
         estimatedStepLengthMeters: _estimatedStepLengthM,
         estimatedCalories: _cumulativeCalories,
+        splits: List<RunSplit>.unmodifiable(_splits),
         breadcrumbs: [...state.breadcrumbs, point],
       );
     });
@@ -637,6 +722,7 @@ class TrackingNotifier extends Notifier<TrackingState> {
     _positionSub = _gpsRepo.getPositionStream().listen(
       _onPosition,
       onError: (Object e, StackTrace st) {
+        if (!ref.mounted) return;
         AppCrashReporter.recordError(e, st, reason: 'gps_stream_error');
         state = state.copyWith(
           errorMessage: 'GPS signal lost. Reconnecting...',
@@ -647,21 +733,22 @@ class TrackingNotifier extends Notifier<TrackingState> {
 
     // Prompt immediate fix on web / stationary devices so we don't wait for physical movement
     _gpsRepo.getCurrentPosition().then((pos) {
-      if (pos != null && (state.status == TrackingStatus.acquiring || state.status == TrackingStatus.running)) {
+      if (!ref.mounted || pos == null) return;
+      if (state.status == TrackingStatus.acquiring || state.status == TrackingStatus.running) {
         _onPosition(pos);
       }
     });
 
     // In web browsers, watchPosition can be throttled or delayed.
-    // Periodic polling ensures continuous GPS updates every 2 seconds.
+    // Periodic polling ensures continuous GPS updates every 2 seconds while actively running.
     if (kIsWeb) {
       _webLocationTimer?.cancel();
       _webLocationTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
-        if (!state.isActive) return;
+        if (!ref.mounted || state.status != TrackingStatus.running) return;
         final pos = await _gpsRepo.getCurrentPosition();
-        if (pos != null && state.isActive) {
-          _onPosition(pos);
-        }
+        if (!ref.mounted || pos == null) return;
+        if (state.status != TrackingStatus.running) return;
+        _onPosition(pos);
       });
     }
   }
@@ -669,7 +756,8 @@ class TrackingNotifier extends Notifier<TrackingState> {
   void _startStepTracking() {
     _stepRepo.startTracking();
     _stepSub = _stepRepo.stepStream.listen((stepData) {
-      _totalSteps = stepData.totalRunSteps;
+      if (!ref.mounted) return;
+      _totalSteps = _recoveredStepsOffset + stepData.totalRunSteps;
       _currentCadenceSpm = stepData.currentCadenceSpm;
       _isStepBuffered = stepData.isBuffered;
 
@@ -679,30 +767,40 @@ class TrackingNotifier extends Notifier<TrackingState> {
       if (state.movingSeconds > 0) {
         _avgCadenceSpm = (_totalSteps / (state.movingSeconds / 60.0)).clamp(0.0, 240.0);
       }
+
+      if (state.status == TrackingStatus.running) {
+        state = state.copyWith(
+          totalSteps: _totalSteps,
+          currentCadenceSpm: _currentCadenceSpm,
+          averageCadenceSpm: _avgCadenceSpm,
+          estimatedStepLengthMeters: _estimatedStepLengthM,
+          isStepBuffered: _isStepBuffered,
+        );
+      }
     });
   }
 
   void _startOneSecondTimer() {
     _oneSecondTimer?.cancel();
     _oneSecondTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!state.isActive) return;
+      if (!ref.mounted || !state.isActive) return;
 
       final nowMonotonicMs = _monotonicStopwatch.elapsedMilliseconds;
-      final elapsedSec = nowMonotonicMs ~/ 1000;
+      final elapsedSec = (_elapsedOffsetMs + nowMonotonicMs) ~/ 1000;
 
-      // Moving Time Integration
+      // Moving Time Integration — accumulate actual delta even across OS Doze/background throttling
       final isMoving = !_isAutoPaused && state.status == TrackingStatus.running;
       if (isMoving) {
         final dtMs = nowMonotonicMs - _lastMovingTickMs;
-        if (dtMs > 0 && dtMs < 2000) {
-          _movingMs += dtMs;
+        if (dtMs > 0) {
+          _movingMs += dtMs.clamp(0, 60000);
         }
       }
       _lastMovingTickMs = nowMonotonicMs;
 
       // Check cadence heartbeat for deep-doze buffering
       final heartbeat = _stepRepo.checkCadenceHeartbeat(isMoving: isMoving);
-      _totalSteps = heartbeat.totalRunSteps;
+      _totalSteps = _recoveredStepsOffset + heartbeat.totalRunSteps;
       _currentCadenceSpm = heartbeat.currentCadenceSpm;
       _isStepBuffered = heartbeat.isBuffered;
 
@@ -750,6 +848,20 @@ class TrackingNotifier extends Notifier<TrackingState> {
   }
 
   void _onPosition(Position pos) {
+    if (!ref.mounted) return;
+    final runId = state.runId;
+    if (runId == null) return;
+
+    // Never process fixes or auto-resume when manually paused or not actively tracking.
+    // Allow fixes during auto-pause so physical movement/speed can trigger auto-resume.
+    final isManuallyPaused = state.status == TrackingStatus.paused && !_isAutoPaused;
+    if (isManuallyPaused ||
+        (state.status != TrackingStatus.running &&
+            state.status != TrackingStatus.acquiring &&
+            !_isAutoPaused)) {
+      return;
+    }
+
     final nowMonotonicMs = _monotonicStopwatch.elapsedMilliseconds;
 
     // 1. Adaptive Accuracy Gate
@@ -764,25 +876,25 @@ class TrackingNotifier extends Notifier<TrackingState> {
     if (!validation.isAccepted) {
       // Discarded point: Log to SQLite journal as rejected
       final rejectedPoint = BreadcrumbPoint(
-        runId: state.runId!,
+        runId: runId,
         epochId: _epochId,
         latitude: pos.latitude,
         longitude: pos.longitude,
-        altitude: pos.altitude,
-        accuracy: pos.accuracy,
-        dopplerSpeed: pos.speed,
+        altitude: pos.altitude.isFinite ? pos.altitude : null,
+        accuracy: pos.accuracy.isFinite ? pos.accuracy : 0.0,
+        dopplerSpeed: pos.speed.isFinite ? pos.speed : null,
         hardwareSteps: _totalSteps,
         monotonicMs: nowMonotonicMs,
-        timestamp: DateTime.now(),
+        timestamp: pos.timestamp,
         isRejected: true,
         rejectionReason: validation.rejectionReason,
       );
       _pendingTelemetryBatch.add(rejectedPoint);
 
       state = state.copyWith(
-        lastKnownLatitude: pos.latitude,
-        lastKnownLongitude: pos.longitude,
-        currentAccuracyMeters: pos.accuracy,
+        lastKnownLatitude: pos.latitude.isFinite ? pos.latitude : null,
+        lastKnownLongitude: pos.longitude.isFinite ? pos.longitude : null,
+        currentAccuracyMeters: pos.accuracy.isFinite ? pos.accuracy : null,
         gpsConfidence: 'Poor',
       );
       return;
@@ -790,8 +902,14 @@ class TrackingNotifier extends Notifier<TrackingState> {
 
     final gpsConfidence = validation.isNoisy ? 'Medium' : 'High';
 
+    // Compute inter-fix delta from previous GPS fix monotonic timestamp
+    final rawDtFixSec = (_lastFixMonotonicMs != null)
+        ? (nowMonotonicMs - _lastFixMonotonicMs!) / 1000.0
+        : 1.0;
+    final clampedDtFixSec = rawDtFixSec.clamp(0.5, 10.0);
+
     // 2. Speed Calculation (Hardware Doppler or Physical Displacement)
-    double currentSpeedMps = pos.speed > 0 ? pos.speed : 0.0;
+    double currentSpeedMps = (pos.speed.isFinite && pos.speed > 0) ? pos.speed : 0.0;
 
     // 3. Distance & Coordinate Accumulation
     double addedDist = 0.0;
@@ -807,31 +925,29 @@ class TrackingNotifier extends Notifier<TrackingState> {
       );
 
       // Teleportation / Discontinuous Jump Guard:
-      // If delta implies an impossible human speed (> 12.5 m/s or massive jump > 200m in <10s),
-      // we reset the anchor without adding thousands of fake kilometers to the running distance.
-      final dtSeconds = (nowMonotonicMs - _lastMovingTickMs) / 1000.0;
-      final impliedSpeed = dtSeconds > 0.1 ? delta / dtSeconds : delta;
+      // Uses inter-fix time (_lastFixMonotonicMs) so long tunnel exits aren't misclassified.
+      final impliedSpeed = rawDtFixSec > 0.1 ? delta / rawDtFixSec : delta;
       final isTeleportJump = delta > 200.0 && impliedSpeed > GpsFilter.maxSpeedMetersPerSec;
 
       if (isTeleportJump) {
         _lastValidLat = pos.latitude;
         _lastValidLng = pos.longitude;
-        _lastMovingTickMs = nowMonotonicMs;
-        // Teleport jumps (e.g. sensor mock changes) reset distance baseline anchor
-        // without erasing previously recorded breadcrumbs.
+        // Teleport jumps reset distance baseline anchor without erasing prior breadcrumbs.
       } else if (delta >= GpsFilter.minDistanceDeltaMeters) {
         hasDisplacement = true;
         if (_isAutoPaused) {
           _isAutoPaused = false;
-          _consecutiveSlowSeconds = 0;
+          _consecutiveSlowSeconds = 0.0;
           _lastMovingTickMs = nowMonotonicMs;
-          _gpsRepo.logEvent(RunEvent(
-            runId: state.runId!,
+          unawaited(_gpsRepo.logEvent(RunEvent(
+            runId: runId,
             epochId: _epochId,
             eventType: 'auto_resume',
             monotonicMs: nowMonotonicMs,
             timestamp: DateTime.now(),
-          ));
+          )).catchError((Object e, StackTrace st) {
+            AppCrashReporter.recordError(e, st, reason: 'auto_resume_log_error');
+          }));
         }
         if (state.status == TrackingStatus.running || wasAutoPaused) {
           addedDist = delta;
@@ -846,17 +962,14 @@ class TrackingNotifier extends Notifier<TrackingState> {
       _lastValidLng = pos.longitude;
     }
 
+    _lastFixMonotonicMs = nowMonotonicMs;
+
     if (kDebugMode) {
       debugPrint('[BLEE_DIAG] fix: acc=${pos.accuracy.toStringAsFixed(1)}m, spd=${pos.speed.toStringAsFixed(2)}m/s, delta=${hasDisplacement ? addedDist.toStringAsFixed(2) : "0.0"}m, totalDist=${(state.distanceMeters + addedDist).toStringAsFixed(1)}m, paused=$_isAutoPaused');
     }
 
-    final dtFix = (_lastFixMonotonicMs != null)
-        ? (nowMonotonicMs - _lastFixMonotonicMs!) / 1000.0
-        : 1.0;
-    _lastFixMonotonicMs = nowMonotonicMs;
-
-    if (currentSpeedMps <= 0.3 && addedDist > 0 && dtFix > 0.1 && dtFix < 10.0) {
-      final dispSpeed = addedDist / dtFix;
+    if (currentSpeedMps <= 0.3 && addedDist > 0 && rawDtFixSec > 0.1 && rawDtFixSec < 10.0) {
+      final dispSpeed = addedDist / rawDtFixSec;
       if (dispSpeed <= GpsFilter.maxSpeedMetersPerSec) {
         currentSpeedMps = dispSpeed;
       }
@@ -866,10 +979,17 @@ class TrackingNotifier extends Notifier<TrackingState> {
       rawSpeed: currentSpeedMps,
       previousSmoothedSpeed: _smoothedSpeedMps,
     );
-    _evaluateAutoPause(_smoothedSpeedMps, nowMonotonicMs, hasDisplacement: hasDisplacement);
+    _evaluateAutoPause(
+      runId: runId,
+      speedMps: _smoothedSpeedMps,
+      monotonicMs: nowMonotonicMs,
+      hasDisplacement: hasDisplacement,
+      dtFixSec: clampedDtFixSec,
+    );
 
     // 4. Continuous Altitude & 2.0m Anchor Hysteresis
-    _handleAltitude(pos.altitude, addedDist);
+    final validAltitude = pos.altitude.isFinite ? pos.altitude : (state.currentAltitude ?? 0.0);
+    final smoothedAlt = _handleAltitude(validAltitude, addedDist);
 
     final newDistance = state.distanceMeters + addedDist;
 
@@ -890,8 +1010,8 @@ class TrackingNotifier extends Notifier<TrackingState> {
         ? (currentSplitSec / (currentSplitDist / 1000.0))
         : (newDistance >= 15.0 && _movingMs > 1000 ? (_movingMs / 1000.0) / (newDistance / 1000.0) : 0.0);
 
-    // 6. 40m Windowed Grade & Minetti GAP
-    final gradient = _calculate40mWindowGradient(newDistance, pos.altitude);
+    // 6. 40m Windowed Grade & Minetti GAP (consumes continuous median-smoothed altitude)
+    final gradient = _calculate40mWindowGradient(newDistance, smoothedAlt);
     final gapPace = (newDistance >= GpsFilter.minGapDistanceWarmupMeters && _currentDampedLivePace > 0)
         ? GpsFilter.calculateMinettiGap(
             actualPaceSecondsPerKm: _currentDampedLivePace,
@@ -899,36 +1019,36 @@ class TrackingNotifier extends Notifier<TrackingState> {
           )
         : _currentDampedLivePace;
 
-    // 7. Dual-Speed ACSM Metabolic Calorie Calculation
+    // 7. Dual-Speed ACSM Metabolic Calorie Calculation scaled by inter-fix duration
     if (!_isAutoPaused && state.status == TrackingStatus.running) {
       _cumulativeCalories += GpsFilter.calculateAcsmKcalBurnPerSecond(
         speedMps: _smoothedSpeedMps,
         gradientFraction: gradient,
         runnerWeightKg: 70.0,
-      );
+      ) * clampedDtFixSec;
     }
 
     // 8. 1 km Auto-Split Check
-    _checkSplit(newDistance, pos.altitude);
+    _checkSplit(runId, newDistance, smoothedAlt);
 
     final newPoint = BreadcrumbPoint(
-      runId: state.runId!,
+      runId: runId,
       epochId: _epochId,
       latitude: pos.latitude,
       longitude: pos.longitude,
-      altitude: pos.altitude,
+      altitude: validAltitude,
       accuracy: pos.accuracy,
       speedMetersPerSec: pos.speed,
       dopplerSpeed: _smoothedSpeedMps,
       hardwareSteps: _totalSteps,
       monotonicMs: nowMonotonicMs,
-      timestamp: DateTime.now(),
+      timestamp: pos.timestamp,
       isRejected: false,
     );
 
     _pendingTelemetryBatch.add(newPoint);
     if (_pendingTelemetryBatch.length >= 10) {
-      _flushBatch();
+      unawaited(_flushBatch(runIdOverride: runId));
     }
 
     state = state.copyWith(
@@ -937,63 +1057,85 @@ class TrackingNotifier extends Notifier<TrackingState> {
       currentPaceSecondsPerKm: _currentDampedLivePace,
       currentSplitPaceSecondsPerKm: currentSplitPace,
       currentGapSecondsPerKm: gapPace,
-      currentAltitude: pos.altitude,
+      currentAltitude: validAltitude,
       elevationGainMeters: _cumulativeGainMeters,
       elevationLossMeters: _cumulativeLossMeters,
       currentAccuracyMeters: pos.accuracy,
       gpsConfidence: gpsConfidence,
       isAutoPaused: _isAutoPaused,
       estimatedCalories: _cumulativeCalories,
-      splits: _splits,
+      splits: List<RunSplit>.unmodifiable(_splits),
       breadcrumbs: [...state.breadcrumbs, newPoint],
       lastKnownLatitude: pos.latitude,
       lastKnownLongitude: pos.longitude,
-      errorMessage: null,
+      clearError: true,
     );
   }
 
-  void _evaluateAutoPause(double speedMps, int monotonicMs, {required bool hasDisplacement}) {
+  void _evaluateAutoPause({
+    required String runId,
+    required double speedMps,
+    required int monotonicMs,
+    required bool hasDisplacement,
+    required double dtFixSec,
+  }) {
     if (kIsWeb) {
       // Browsers do not report Doppler speed. Auto-pause on Web is disabled to avoid freezing distance.
       return;
     }
-    if (hasDisplacement) {
-      _consecutiveSlowSeconds = 0;
+
+    final autoPauseEnabled = ref.read(trackingPreferencesProvider).autoPauseEnabled;
+    if (!autoPauseEnabled) {
+      _consecutiveSlowSeconds = 0.0;
       if (_isAutoPaused) {
         _isAutoPaused = false;
         _lastMovingTickMs = monotonicMs;
       }
       return;
     }
+
+    if (hasDisplacement) {
+      _consecutiveSlowSeconds = 0.0;
+      if (_isAutoPaused) {
+        _isAutoPaused = false;
+        _lastMovingTickMs = monotonicMs;
+      }
+      return;
+    }
+
     if (speedMps < GpsFilter.autoPauseThresholdMps) {
-      _consecutiveSlowSeconds++;
+      _consecutiveSlowSeconds += dtFixSec;
       if (_consecutiveSlowSeconds >= GpsFilter.autoPauseSustainedSeconds && !_isAutoPaused) {
         _isAutoPaused = true;
-        _gpsRepo.logEvent(RunEvent(
-          runId: state.runId!,
+        unawaited(_gpsRepo.logEvent(RunEvent(
+          runId: runId,
           epochId: _epochId,
           eventType: 'auto_pause',
           monotonicMs: monotonicMs,
           timestamp: DateTime.now(),
-        ));
+        )).catchError((Object e, StackTrace st) {
+          AppCrashReporter.recordError(e, st, reason: 'auto_pause_log_error');
+        }));
       }
     } else if (speedMps >= GpsFilter.autoResumeThresholdMps) {
-      _consecutiveSlowSeconds = 0;
+      _consecutiveSlowSeconds = 0.0;
       if (_isAutoPaused) {
         _isAutoPaused = false;
         _lastMovingTickMs = monotonicMs;
-        _gpsRepo.logEvent(RunEvent(
-          runId: state.runId!,
+        unawaited(_gpsRepo.logEvent(RunEvent(
+          runId: runId,
           epochId: _epochId,
           eventType: 'auto_resume',
           monotonicMs: monotonicMs,
           timestamp: DateTime.now(),
-        ));
+        )).catchError((Object e, StackTrace st) {
+          AppCrashReporter.recordError(e, st, reason: 'auto_resume_log_error');
+        }));
       }
     }
   }
 
-  void _handleAltitude(double rawAltitude, double distanceDelta) {
+  double _handleAltitude(double rawAltitude, double distanceDelta) {
     _recentAltitudes.add(rawAltitude);
     if (_recentAltitudes.length > 5) {
       _recentAltitudes.removeAt(0);
@@ -1008,17 +1150,21 @@ class TrackingNotifier extends Notifier<TrackingState> {
       _distanceAltitudeHistory.removeAt(0);
     }
 
-    // Anchor-Point Hysteresis (+-2.0m)
-    _anchorAltitude ??= smoothedAlt;
-    final dH = smoothedAlt - _anchorAltitude!;
+    // Initialize Split 1 altitude baseline from first valid altitude fix (never 0.0 sea-level default)
+    _lastSplitAltitude ??= smoothedAlt;
 
-    if (dH >= GpsFilter.elevationAnchorHysteresisMeters) {
-      _cumulativeGainMeters += dH;
-      _anchorAltitude = smoothedAlt;
-    } else if (dH <= -GpsFilter.elevationAnchorHysteresisMeters) {
-      _cumulativeLossMeters += dH.abs();
-      _anchorAltitude = smoothedAlt;
-    }
+    // Anchor-Point Hysteresis (+-2.0m) strictly for cumulative gain/loss banking
+    _anchorAltitude ??= smoothedAlt;
+    final (gain, loss, newAnchor) = GpsFilter.calculateAnchorElevationGain(
+      anchorAltitude: _anchorAltitude!,
+      currentAltitude: smoothedAlt,
+      hysteresisThresholdMeters: GpsFilter.elevationAnchorHysteresisMeters,
+    );
+    _cumulativeGainMeters += gain;
+    _cumulativeLossMeters += loss;
+    _anchorAltitude = newAnchor;
+
+    return smoothedAlt;
   }
 
   double _calculate40mWindowGradient(double currentDistance, double currentAltitude) {
@@ -1037,15 +1183,16 @@ class TrackingNotifier extends Notifier<TrackingState> {
     return dAlt / dDist;
   }
 
-  void _checkSplit(double currentDistanceMeters, double currentAltitude) {
-    while (currentDistanceMeters >= (_splits.length + 1) * 1000.0) {
-      final targetKm = _splits.length + 1;
+  void _checkSplit(String runId, double currentDistanceMeters, double currentAltitude) {
+    while (currentDistanceMeters >= (_baseCompletedKm + _splits.length + 1) * 1000.0) {
+      final targetKm = _baseCompletedKm + _splits.length + 1;
       final targetDistance = targetKm * 1000.0;
       final splitDistance = targetDistance - _lastSplitDistanceMeters;
       final splitDurationMs = _movingMs - _lastSplitMovingMs;
       final splitSec = (splitDurationMs / 1000.0).round();
       final paceSecPerKm = splitDistance > 0 ? (splitSec / (splitDistance / 1000.0)) : 0.0;
-      final elevDelta = currentAltitude - _lastSplitAltitude;
+      final baselineAltitude = _lastSplitAltitude ?? currentAltitude;
+      final elevDelta = currentAltitude - baselineAltitude;
       final splitGradient = splitDistance > 0 ? (elevDelta / splitDistance) : 0.0;
       final splitGap = GpsFilter.calculateMinettiGap(
         actualPaceSecondsPerKm: paceSecPerKm,
@@ -1066,45 +1213,75 @@ class TrackingNotifier extends Notifier<TrackingState> {
       _lastSplitMovingMs = _movingMs;
       _lastSplitAltitude = currentAltitude;
 
-      _gpsRepo.logEvent(RunEvent(
-        runId: state.runId!,
+      unawaited(_gpsRepo.logEvent(RunEvent(
+        runId: runId,
         epochId: _epochId,
         eventType: 'split',
         monotonicMs: _monotonicStopwatch.elapsedMilliseconds,
         timestamp: DateTime.now(),
-        extraJson: '{"km": ${_splits.length}, "pace": $paceSecPerKm}',
-      ));
+        extraJson: '{"km": $targetKm, "pace": $paceSecPerKm}',
+      )).catchError((Object e, StackTrace st) {
+        AppCrashReporter.recordError(e, st, reason: 'split_log_error');
+      }));
     }
   }
 
-  void _flushBatch() {
+  Future<void> _flushBatch({
+    String? runIdOverride,
+    bool updateRecord = true,
+  }) async {
     if (_pendingTelemetryBatch.isEmpty) return;
+
+    final runId = runIdOverride ?? (ref.mounted ? state.runId : null);
+    if (runId == null) {
+      _pendingTelemetryBatch.clear();
+      return;
+    }
+
     final batchToSave = List<BreadcrumbPoint>.from(_pendingTelemetryBatch);
     _pendingTelemetryBatch.clear();
 
-    _gpsRepo.saveBreadcrumbBatch(batchToSave).catchError((Object e, StackTrace st) {
-      AppCrashReporter.recordError(e, st, reason: 'sqlite_batch_insert_error');
-    });
+    final statusName = ref.mounted ? state.status.name : 'running';
+    final startedAt = (ref.mounted && state.breadcrumbs.isNotEmpty)
+        ? state.breadcrumbs.first.timestamp
+        : batchToSave.first.timestamp;
+    final elapsedMs = _elapsedOffsetMs + _monotonicStopwatch.elapsedMilliseconds;
+    final movingMs = _movingMs;
+    final distanceMeters = ref.mounted ? state.distanceMeters : 0.0;
+    final totalSteps = _totalSteps;
 
-    _gpsRepo.updateRunRecord(
-      runId: state.runId!,
-      status: state.status.name,
-      startedAt: state.breadcrumbs.isNotEmpty ? state.breadcrumbs.first.timestamp : DateTime.now(),
-      elapsedMs: _monotonicStopwatch.elapsedMilliseconds,
-      movingMs: _movingMs,
-      distanceMeters: state.distanceMeters,
-      totalSteps: _totalSteps,
-    );
+    try {
+      await _gpsRepo.saveBreadcrumbBatch(batchToSave);
+    } catch (e, st) {
+      AppCrashReporter.recordError(e, st, reason: 'sqlite_batch_insert_error');
+    }
+
+    if (updateRecord) {
+      try {
+        await _gpsRepo.updateRunRecord(
+          runId: runId,
+          status: statusName,
+          startedAt: startedAt,
+          elapsedMs: elapsedMs,
+          movingMs: movingMs,
+          distanceMeters: distanceMeters,
+          totalSteps: totalSteps,
+        );
+      } catch (e, st) {
+        AppCrashReporter.recordError(e, st, reason: 'sqlite_batch_update_run_error');
+      }
+    }
   }
 
   void _resetTelemetryVariables() {
     _monotonicStopwatch.reset();
+    _elapsedOffsetMs = 0;
     _movingMs = 0;
     _lastMovingTickMs = 0;
     _lastFixMonotonicMs = null;
     _smoothedSpeedMps = 0.0;
     _currentDampedLivePace = 0.0;
-    _consecutiveSlowSeconds = 0;
+    _consecutiveSlowSeconds = 0.0;
     _isAutoPaused = false;
     _lastValidLat = null;
     _lastValidLng = null;
@@ -1113,13 +1290,14 @@ class TrackingNotifier extends Notifier<TrackingState> {
     _cumulativeLossMeters = 0.0;
     _recentAltitudes.clear();
     _distanceAltitudeHistory.clear();
-    _rollingPaceWindow.clear();
     _splits.clear();
+    _baseCompletedKm = 0;
     _lastSplitDistanceMeters = 0.0;
     _lastSplitMovingMs = 0;
-    _lastSplitAltitude = 0.0;
+    _lastSplitAltitude = null;
     _pendingTelemetryBatch.clear();
     _cumulativeCalories = 0.0;
+    _recoveredStepsOffset = 0;
     _totalSteps = 0;
     _currentCadenceSpm = 0.0;
     _avgCadenceSpm = 0.0;

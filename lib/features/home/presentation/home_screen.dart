@@ -6,20 +6,64 @@ import '../../../core/constants/app_spacing.dart';
 import '../../../core/constants/app_typography.dart';
 import '../../../core/router/app_router.dart';
 import '../../../core/utils/geo_math.dart';
+import '../../../core/utils/result.dart';
 import '../../../core/widgets/bouncy_pressable.dart';
 import '../../auth/domain/profile_entity.dart';
 import '../../auth/presentation/auth_providers.dart';
 import '../../tracking/domain/run_history_provider.dart';
 import '../../tracking/domain/run_summary_entity.dart';
 import '../../tracking/domain/tracking_preferences_provider.dart';
-import '../../tracking/presentation/activity_detail_screen.dart';
 import '../../tracking/presentation/tracking_notifier.dart';
 import '../domain/clubs_provider.dart';
 import '../domain/community_events_provider.dart';
 
+const Map<String, String> _kIdentityGoalLabels = {
+  'mental_clarity': 'Mental Clarity',
+  'health': 'Health & Longevity',
+  'marathon_prep': 'Race / Marathon Prep',
+  'community': 'Community',
+  'weight_loss': 'Weight & Energy',
+  'habit': 'Build a Habit',
+};
+
+String _formatIdentityGoal(String? rawGoal) {
+  if (rawGoal == null || rawGoal.trim().isEmpty) {
+    return 'Mental Clarity';
+  }
+  return _kIdentityGoalLabels[rawGoal] ?? rawGoal;
+}
+
+String _resolveIdentityGoalKey(String? rawGoal) {
+  if (rawGoal == null || rawGoal.trim().isEmpty) {
+    return 'mental_clarity';
+  }
+  if (_kIdentityGoalLabels.containsKey(rawGoal)) {
+    return rawGoal;
+  }
+  final lower = rawGoal.toLowerCase();
+  if (lower.contains('mental') || lower.contains('clarity')) {
+    return 'mental_clarity';
+  }
+  if (lower.contains('marathon') || lower.contains('race')) {
+    return 'marathon_prep';
+  }
+  if (lower.contains('community') || lower.contains('social')) {
+    return 'community';
+  }
+  if (lower.contains('weight') || lower.contains('energy')) {
+    return 'weight_loss';
+  }
+  if (lower.contains('habit')) {
+    return 'habit';
+  }
+  return 'health';
+}
+
 void _launchTrackerSafely(BuildContext context, WidgetRef ref) {
   final trackingState = ref.read(trackingNotifierProvider);
-  if (!trackingState.isActive && trackingState.unfinishedRun == null) {
+  if (!trackingState.isActive &&
+      trackingState.status != TrackingStatus.acquiring &&
+      trackingState.unfinishedRun == null) {
     ref.read(trackingNotifierProvider.notifier).startRun();
   }
   context.push(Routes.tracking);
@@ -48,10 +92,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final tierColor = switch (profile?.tier ?? 'pacer') {
       'strider' => AppColors.primary,
       'elite' => AppColors.safetyOrange,
-      _ => AppColors.electricCobalt,
+      _ => AppColors.electricCobaltText,
     };
 
-    final titles = ['Dashboard', 'Track', 'Clubs', 'Profile'];
+    const titles = ['Dashboard', 'Track', 'Clubs', 'Profile'];
 
     return Scaffold(
       appBar: AppBar(
@@ -77,7 +121,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               ),
             ),
             const SizedBox(width: AppSpacing.sm),
-            Text(titles[_selectedIndex], style: AppTypography.titleMedium),
+            Flexible(
+              child: Text(
+                titles[_selectedIndex],
+                style: AppTypography.titleMedium,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
           ],
         ),
         actions: [
@@ -177,16 +228,72 @@ class _DashboardTab extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final runHistory = ref.watch(runHistoryNotifierProvider);
     final events = ref.watch(communityEventsProvider);
-    final event = events.first;
+    final nextEvent = events.firstOrNull;
 
     final weeklyKm = runHistory.weeklyDistanceKm;
     final weeklyRunsCount = runHistory.weeklyRunsCount;
     final rhythmTarget = profile?.weeklyRhythmTarget ?? 3;
-    final rhythmProgress = (weeklyRunsCount / rhythmTarget).clamp(0.0, 1.0);
+    final rhythmProgress = rhythmTarget > 0
+        ? (weeklyRunsCount / rhythmTarget).clamp(0.0, 1.0)
+        : 0.0;
 
     return ListView(
       padding: AppSpacing.screenPadding,
       children: [
+        // Offline / Pending Sync Pill
+        if (runHistory.pendingSyncCount > 0) ...[
+          Container(
+            padding: const EdgeInsets.symmetric(
+              horizontal: AppSpacing.md,
+              vertical: AppSpacing.xs,
+            ),
+            decoration: BoxDecoration(
+              color: AppColors.warning.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
+              border: Border.all(color: AppColors.warning.withValues(alpha: 0.45)),
+            ),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.cloud_upload_outlined,
+                  color: AppColors.warning,
+                  size: 18,
+                ),
+                const SizedBox(width: AppSpacing.sm),
+                Expanded(
+                  child: Text(
+                    '${runHistory.pendingSyncCount} ${runHistory.pendingSyncCount == 1 ? 'run' : 'runs'} pending cloud sync',
+                    style: AppTypography.caption.copyWith(
+                      color: AppColors.textPrimary,
+                      fontWeight: FontWeight.w600,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                TextButton(
+                  style: TextButton.styleFrom(
+                    foregroundColor: AppColors.primary,
+                    minimumSize: const Size(
+                      AppSpacing.minTouchTarget,
+                      AppSpacing.minTouchTarget,
+                    ),
+                    padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
+                  ),
+                  onPressed: () {
+                    ref.read(runHistoryNotifierProvider.notifier).syncPending();
+                  },
+                  child: const Text(
+                    'Sync Now',
+                    style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: AppSpacing.md),
+        ],
+
         // Runner Identity Card
         BouncyPressable(
           onTap: onNavigateToProfile,
@@ -222,9 +329,15 @@ class _DashboardTab extends ConsumerWidget {
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
                         gradient: LinearGradient(
-                          colors: [tierColor.withValues(alpha: 0.3), tierColor.withValues(alpha: 0.1)],
+                          colors: [
+                            tierColor.withValues(alpha: 0.3),
+                            tierColor.withValues(alpha: 0.1),
+                          ],
                         ),
-                        border: Border.all(color: tierColor.withValues(alpha: 0.5), width: 1.5),
+                        border: Border.all(
+                          color: tierColor.withValues(alpha: 0.5),
+                          width: 1.5,
+                        ),
                       ),
                       alignment: Alignment.center,
                       child: const Text('🏃', style: TextStyle(fontSize: 26)),
@@ -246,7 +359,7 @@ class _DashboardTab extends ConsumerWidget {
                               Container(
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: AppSpacing.xs,
-                                  vertical: 2,
+                                  vertical: AppSpacing.xxxs,
                                 ),
                                 decoration: BoxDecoration(
                                   color: tierColor.withValues(alpha: 0.2),
@@ -261,14 +374,24 @@ class _DashboardTab extends ConsumerWidget {
                                 ),
                               ),
                               const SizedBox(width: AppSpacing.xs),
-                              Text('• BGC Cluster', style: AppTypography.caption),
+                              Flexible(
+                                child: Text(
+                                  '• ${profile?.city ?? 'BGC Cluster'}',
+                                  style: AppTypography.caption,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
                             ],
                           ),
                         ],
                       ),
                     ),
-                    const Icon(Icons.chevron_right_rounded,
-                        color: AppColors.textTertiary, size: 20),
+                    const Icon(
+                      Icons.chevron_right_rounded,
+                      color: AppColors.textTertiary,
+                      size: 20,
+                    ),
                   ],
                 ),
                 if (profile != null) ...[
@@ -278,12 +401,17 @@ class _DashboardTab extends ConsumerWidget {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text('Weekly Rhythm', style: AppTypography.bodyMedium),
-                      Text(
-                        '$weeklyRunsCount of $rhythmTarget runs this week',
-                        style: AppTypography.caption.copyWith(
-                          color: AppColors.primary,
-                          fontWeight: FontWeight.w700,
+                      const Text('Weekly Rhythm', style: AppTypography.bodyMedium),
+                      const SizedBox(width: AppSpacing.xs),
+                      Flexible(
+                        child: Text(
+                          '$weeklyRunsCount of $rhythmTarget runs this week',
+                          style: AppTypography.caption.copyWith(
+                            color: AppColors.primary,
+                            fontWeight: FontWeight.w700,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
                       ),
                     ],
@@ -308,49 +436,6 @@ class _DashboardTab extends ConsumerWidget {
 
         const SizedBox(height: AppSpacing.lg),
 
-        // Running Conditions Glance Chip (Interactive Atmospheric Sheet)
-        BouncyPressable(
-          onTap: () => _showRunningConditionsSheet(context),
-          child: Container(
-            padding: const EdgeInsets.symmetric(
-              horizontal: AppSpacing.md,
-              vertical: AppSpacing.sm,
-            ),
-            decoration: BoxDecoration(
-              color: AppColors.surfaceElevated,
-              borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
-              border: Border.all(color: AppColors.surfaceBorder),
-            ),
-            child: Row(
-              children: [
-                const Icon(Icons.wb_sunny_rounded, color: AppColors.warning, size: 18),
-                const SizedBox(width: AppSpacing.sm),
-                Expanded(
-                  child: Text(
-                    'BGC · 24°C · Ideal Running Humidity · 6:00 AM Sunrise',
-                    style: AppTypography.caption.copyWith(color: AppColors.textSecondary),
-                  ),
-                ),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: AppColors.success.withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(AppSpacing.radiusSm),
-                  ),
-                  child: Text(
-                    'OPTIMAL',
-                    style: AppTypography.badge.copyWith(color: AppColors.success, fontSize: 9),
-                  ),
-                ),
-                const SizedBox(width: AppSpacing.xxs),
-                const Icon(Icons.chevron_right_rounded, color: AppColors.textTertiary, size: 16),
-              ],
-            ),
-          ),
-        ),
-
-        const SizedBox(height: AppSpacing.lg),
-
         // Start Run CTA Card (Live Distance from Run History)
         Container(
           padding: AppSpacing.paddingXl,
@@ -358,7 +443,7 @@ class _DashboardTab extends ConsumerWidget {
             gradient: const LinearGradient(
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
-              colors: [Color(0xFF1E232E), AppColors.surfaceBase],
+              colors: [AppColors.surfaceHeroStart, AppColors.surfaceBase],
             ),
             borderRadius: BorderRadius.circular(AppSpacing.radiusXl),
             border: Border.all(color: AppColors.surfaceBorder),
@@ -373,16 +458,20 @@ class _DashboardTab extends ConsumerWidget {
           child: Column(
             children: [
               Text(
-                'READY TO RUN',
+                "THIS WEEK'S VOLUME",
                 style: AppTypography.caption.copyWith(
                   color: AppColors.textSecondary,
                   letterSpacing: 1.5,
+                  fontWeight: FontWeight.w700,
                 ),
               ),
               const SizedBox(height: AppSpacing.xs),
-              Text(
-                weeklyKm > 0 ? weeklyKm.toStringAsFixed(2) : '0.00',
-                style: AppTypography.metricLarge,
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  weeklyKm > 0 ? weeklyKm.toStringAsFixed(2) : '0.00',
+                  style: AppTypography.metricLarge,
+                ),
               ),
               Text(
                 'KILOMETERS',
@@ -393,7 +482,6 @@ class _DashboardTab extends ConsumerWidget {
               ),
               const SizedBox(height: AppSpacing.xl),
               BouncyPressable(
-                onTap: () => _launchTrackerSafely(context, ref),
                 child: ElevatedButton.icon(
                   icon: const Icon(Icons.play_arrow_rounded, size: 28),
                   label: const Text('START RUN'),
@@ -404,191 +492,251 @@ class _DashboardTab extends ConsumerWidget {
           ),
         ),
 
-        const SizedBox(height: AppSpacing.lg),
-
         // Community Event Card (Interactive RSVP & Details)
-        BouncyPressable(
-          onTap: () => _showEventDetailsSheet(context, event, ref),
-          child: Container(
-            padding: AppSpacing.paddingMd,
-            decoration: BoxDecoration(
-              color: AppColors.surfaceElevated,
-              borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
-              border: Border.all(
-                color: event.isRsvp
-                    ? AppColors.primary.withValues(alpha: 0.5)
-                    : AppColors.surfaceBorder,
+        if (nextEvent != null) ...[
+          const SizedBox(height: AppSpacing.lg),
+          BouncyPressable(
+            onTap: () => _showEventDetailsSheet(context, nextEvent, ref),
+            child: Container(
+              padding: AppSpacing.paddingMd,
+              decoration: BoxDecoration(
+                color: AppColors.surfaceElevated,
+                borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
+                border: Border.all(
+                  color: nextEvent.isRsvp
+                      ? AppColors.primary.withValues(alpha: 0.5)
+                      : AppColors.surfaceBorder,
+                ),
               ),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Row(
-                      children: [
-                        const Icon(Icons.groups_rounded,
-                            color: AppColors.primary, size: 20),
-                        const SizedBox(width: AppSpacing.xs),
-                        Text(
-                          'COMMUNITY EVENT',
-                          style: AppTypography.caption.copyWith(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.groups_rounded,
                             color: AppColors.primary,
-                            fontWeight: FontWeight.w800,
+                            size: 20,
+                          ),
+                          const SizedBox(width: AppSpacing.xs),
+                          Text(
+                            'COMMUNITY EVENT',
+                            style: AppTypography.caption.copyWith(
+                              color: AppColors.primary,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (nextEvent.isRsvp)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: AppSpacing.xs,
+                            vertical: AppSpacing.xxxs,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.primaryMuted,
+                            borderRadius: BorderRadius.circular(AppSpacing.radiusSm),
+                            border: Border.all(
+                              color: AppColors.primary.withValues(alpha: 0.5),
+                            ),
+                          ),
+                          child: Text(
+                            'CONFIRMED ✓',
+                            style: AppTypography.badge.copyWith(
+                              color: AppColors.primary,
+                              fontSize: 10,
+                            ),
                           ),
                         ),
-                      ],
-                    ),
-                    if (event.isRsvp)
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: AppColors.primary,
-                          borderRadius: BorderRadius.circular(AppSpacing.radiusSm),
-                        ),
+                    ],
+                  ),
+                  const SizedBox(height: AppSpacing.xs),
+                  Text(
+                    nextEvent.title,
+                    style: AppTypography.titleMedium,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: AppSpacing.xxs),
+                  Text(
+                    '${nextEvent.dateSchedule} · ${nextEvent.location}',
+                    style: AppTypography.bodyMedium,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: AppSpacing.md),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Expanded(
                         child: Text(
-                          'CONFIRMED ✓',
-                          style: AppTypography.badge.copyWith(color: AppColors.onPrimary, fontSize: 10),
+                          "${nextEvent.attendeesCount} Runners RSVP'd",
+                          style: AppTypography.caption,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
                       ),
-                  ],
-                ),
-                const SizedBox(height: AppSpacing.xs),
-                Text(event.title, style: AppTypography.titleMedium),
-                const SizedBox(height: AppSpacing.xxs),
-                Text(
-                  '${event.dateSchedule} · ${event.location}',
-                  style: AppTypography.bodyMedium,
-                ),
-                const SizedBox(height: AppSpacing.md),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text('${event.attendeesCount} Runners RSVP\'d', style: AppTypography.caption),
-                    BouncyPressable(
-                      onTap: () {
-                        ref.read(communityEventsProvider.notifier).toggleRsvp(event.id);
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(
-                              !event.isRsvp
-                                  ? 'RSVP confirmed for ${event.title}! 🐝'
-                                  : 'RSVP cancelled for ${event.title}',
-                            ),
-                            behavior: SnackBarBehavior.floating,
-                          ),
-                        );
-                      },
-                      child: event.isRsvp
-                          ? ElevatedButton.icon(
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: AppColors.primary,
-                                foregroundColor: AppColors.onPrimary,
-                                minimumSize: const Size(100, 36),
-                                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
-                              ),
-                              icon: const Icon(Icons.check_rounded, size: 16),
-                              label: const Text('GOING', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
-                              onPressed: () {
-                                ref.read(communityEventsProvider.notifier).toggleRsvp(event.id);
-                              },
-                            )
-                          : OutlinedButton(
-                              style: OutlinedButton.styleFrom(
-                                minimumSize: const Size(100, 36),
-                                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
-                              ),
-                              onPressed: () {
-                                ref.read(communityEventsProvider.notifier).toggleRsvp(event.id);
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content: Text('RSVP confirmed for ${event.title}! 🐝'),
-                                    behavior: SnackBarBehavior.floating,
+                      const SizedBox(width: AppSpacing.sm),
+                      BouncyPressable(
+                        child: nextEvent.isRsvp
+                            ? OutlinedButton.icon(
+                                style: OutlinedButton.styleFrom(
+                                  backgroundColor: AppColors.primaryMuted,
+                                  foregroundColor: AppColors.primary,
+                                  side: BorderSide(
+                                    color: AppColors.primary.withValues(alpha: 0.55),
                                   ),
-                                );
-                              },
-                              child: const Text('RSVP', style: TextStyle(fontSize: 13)),
-                            ),
-                    ),
-                  ],
-                ),
-              ],
+                                  minimumSize: const Size(
+                                    104,
+                                    AppSpacing.minTouchTarget,
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: AppSpacing.sm,
+                                  ),
+                                ),
+                                icon: const Icon(Icons.check_rounded, size: 16),
+                                label: const Text(
+                                  'GOING',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                                onPressed: () {
+                                  ref
+                                      .read(communityEventsProvider.notifier)
+                                      .toggleRsvp(nextEvent.id);
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        'RSVP cancelled for ${nextEvent.title}',
+                                      ),
+                                      behavior: SnackBarBehavior.floating,
+                                    ),
+                                  );
+                                },
+                              )
+                            : OutlinedButton(
+                                style: OutlinedButton.styleFrom(
+                                  minimumSize: const Size(
+                                    100,
+                                    AppSpacing.minTouchTarget,
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: AppSpacing.md,
+                                  ),
+                                ),
+                                onPressed: () {
+                                  ref
+                                      .read(communityEventsProvider.notifier)
+                                      .toggleRsvp(nextEvent.id);
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        'RSVP confirmed for ${nextEvent.title}! 🐝',
+                                      ),
+                                      behavior: SnackBarBehavior.floating,
+                                    ),
+                                  );
+                                },
+                                child: const Text(
+                                  'RSVP',
+                                  style: TextStyle(fontSize: 13),
+                                ),
+                              ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
-        ),
+        ],
 
-        // Recent Activity Feed
-        if (runHistory.recentRuns.isNotEmpty) ...[
-          const SizedBox(height: AppSpacing.lg),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text('RECENT ACTIVITIES', style: AppTypography.badge),
+        // Recent Activity Feed or Empty State
+        const SizedBox(height: AppSpacing.lg),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Text('RECENT ACTIVITIES', style: AppTypography.sectionHeader),
+            if (runHistory.runs.isNotEmpty)
               Text(
                 '${runHistory.runs.length} Total Runs',
                 style: AppTypography.caption.copyWith(color: AppColors.primary),
               ),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.sm),
+          ],
+        ),
+        const SizedBox(height: AppSpacing.sm),
+        if (runHistory.recentRuns.isNotEmpty) ...[
           for (final run in runHistory.recentRuns.take(3))
             _RecentRunCard(
               run: run,
               onTap: () {
-                Navigator.of(context).push(
-                  MaterialPageRoute(
-                    builder: (_) => ActivityDetailScreen(
-                      run: run,
-                      runnerName: displayName,
-                    ),
-                  ),
-                );
+                context.push(Routes.activityDetail, extra: run);
               },
             ),
-        ],
-
-        const SizedBox(height: AppSpacing.lg),
-
-        // Systems Status (Interactive Diagnostics)
-        BouncyPressable(
-          onTap: () => _showSystemsDiagnosticsSheet(context),
-          child: Container(
-            padding: AppSpacing.paddingMd,
+        ] else ...[
+          Container(
+            padding: AppSpacing.paddingLg,
             decoration: BoxDecoration(
-              color: AppColors.surfaceBase,
+              color: AppColors.surfaceElevated,
               borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
               border: Border.all(color: AppColors.surfaceBorder),
             ),
-            child: Row(
+            child: Column(
               children: [
-                const Icon(Icons.check_circle_rounded,
-                    color: AppColors.success, size: 18),
-                const SizedBox(width: AppSpacing.sm),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Blee Systems Online',
-                        style: AppTypography.caption.copyWith(
-                          color: AppColors.textPrimary,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      Text(
-                        'Firebase · Supabase · GPS Ready (Tap for Diagnostics)',
-                        style: AppTypography.caption,
-                      ),
-                    ],
+                Container(
+                  width: 48,
+                  height: 48,
+                  decoration: const BoxDecoration(
+                    color: AppColors.primaryMuted,
+                    shape: BoxShape.circle,
+                  ),
+                  alignment: Alignment.center,
+                  child: const Icon(
+                    Icons.directions_run_rounded,
+                    color: AppColors.primary,
+                    size: 24,
                   ),
                 ),
-                const Icon(Icons.info_outline_rounded,
-                    color: AppColors.textTertiary, size: 18),
+                const SizedBox(height: AppSpacing.md),
+                Text(
+                  'Your first run starts your rhythm. Any distance counts — even 10 minutes.',
+                  textAlign: TextAlign.center,
+                  style: AppTypography.bodyMedium.copyWith(
+                    color: AppColors.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: AppSpacing.md),
+                BouncyPressable(
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.primary,
+                      side: BorderSide(
+                        color: AppColors.primary.withValues(alpha: 0.6),
+                      ),
+                      minimumSize: const Size.fromHeight(
+                        AppSpacing.minTouchTarget,
+                      ),
+                    ),
+                    icon: const Icon(Icons.play_arrow_rounded, size: 20),
+                    label: const Text(
+                      'START YOUR FIRST RUN',
+                      style: TextStyle(fontWeight: FontWeight.w800),
+                    ),
+                    onPressed: () => _launchTrackerSafely(context, ref),
+                  ),
+                ),
               ],
             ),
           ),
-        ),
+        ],
+
+        const SizedBox(height: AppSpacing.lg),
       ],
     );
   }
@@ -629,8 +777,11 @@ class _RecentRunCard extends StatelessWidget {
                   borderRadius: BorderRadius.circular(AppSpacing.radiusSm),
                 ),
                 alignment: Alignment.center,
-                child: const Icon(Icons.directions_run_rounded,
-                    color: AppColors.primary, size: 24),
+                child: const Icon(
+                  Icons.directions_run_rounded,
+                  color: AppColors.primary,
+                  size: 24,
+                ),
               ),
               const SizedBox(width: AppSpacing.md),
               Expanded(
@@ -639,34 +790,56 @@ class _RecentRunCard extends StatelessWidget {
                   children: [
                     Row(
                       children: [
-                        Text(
-                          '${run.distanceKm.toStringAsFixed(2)} km',
-                          style: AppTypography.titleMedium.copyWith(fontSize: 16),
+                        Flexible(
+                          child: Text(
+                            '${run.distanceKm.toStringAsFixed(2)} km',
+                            style: AppTypography.titleMedium.copyWith(
+                              fontSize: 16,
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                         const SizedBox(width: AppSpacing.xs),
                         Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: AppSpacing.xs,
+                            vertical: AppSpacing.xxxs,
+                          ),
                           decoration: BoxDecoration(
                             color: AppColors.surfaceBorder,
                             borderRadius: BorderRadius.circular(AppSpacing.radiusSm),
                           ),
                           child: Text(
                             'RPE ${run.rpe ?? 5}',
-                            style: AppTypography.caption.copyWith(fontSize: 10, fontWeight: FontWeight.w700),
+                            style: AppTypography.caption.copyWith(
+                              fontSize: 10,
+                              color: AppColors.textPrimary,
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 2),
+                    const SizedBox(height: AppSpacing.xxxs),
                     Text(
                       '${GeoMath.formatDuration(run.durationSeconds)} · $paceText',
-                      style: AppTypography.caption.copyWith(color: AppColors.textSecondary),
+                      style: AppTypography.caption.copyWith(
+                        color: AppColors.textSecondary,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ],
                 ),
               ),
-              const Icon(Icons.arrow_forward_ios_rounded,
-                  color: AppColors.textTertiary, size: 14),
+              const Icon(
+                Icons.arrow_forward_ios_rounded,
+                color: AppColors.textTertiary,
+                size: 14,
+              ),
             ],
           ),
         ),
@@ -718,11 +891,14 @@ class _TrackTab extends ConsumerWidget {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Icon(Icons.gps_fixed_rounded,
-                        color: AppColors.success, size: 16),
+                    const Icon(
+                      Icons.gps_fixed_rounded,
+                      color: AppColors.success,
+                      size: 16,
+                    ),
                     const SizedBox(width: AppSpacing.xxs),
                     Text(
-                      'GPS READY · < 3ms LATENCY',
+                      'GPS TRACKER READY',
                       style: AppTypography.badge.copyWith(color: AppColors.success),
                     ),
                   ],
@@ -734,11 +910,12 @@ class _TrackTab extends ConsumerWidget {
               Text(
                 'Identity > Telemetry. Hit start whenever you are ready.',
                 textAlign: TextAlign.center,
-                style: AppTypography.bodyMedium.copyWith(color: AppColors.textSecondary),
+                style: AppTypography.bodyMedium.copyWith(
+                  color: AppColors.textSecondary,
+                ),
               ),
               const SizedBox(height: AppSpacing.xxl),
               BouncyPressable(
-                onTap: () => _launchTrackerSafely(context, ref),
                 child: ElevatedButton.icon(
                   style: ElevatedButton.styleFrom(
                     minimumSize: const Size.fromHeight(56),
@@ -770,7 +947,7 @@ class _TrackTab extends ConsumerWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('TRACKING PREFERENCES', style: AppTypography.badge),
+              const Text('TRACKING PREFERENCES', style: AppTypography.sectionHeader),
               const SizedBox(height: AppSpacing.md),
               _preferenceRow(
                 icon: Icons.speed_rounded,
@@ -781,15 +958,21 @@ class _TrackTab extends ConsumerWidget {
               const Divider(color: AppColors.surfaceBorder, height: AppSpacing.lg),
               Row(
                 children: [
-                  const Icon(Icons.pause_circle_outline_rounded,
-                      color: AppColors.textSecondary, size: 20),
+                  const Icon(
+                    Icons.pause_circle_outline_rounded,
+                    color: AppColors.textSecondary,
+                    size: 20,
+                  ),
                   const SizedBox(width: AppSpacing.sm),
-                  Expanded(
+                  const Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text('Auto-Pause', style: AppTypography.bodyMedium),
-                        Text('Stops clock when speed < 0.8 m/s', style: AppTypography.caption),
+                        Text(
+                          'Stops clock when speed < 0.8 m/s',
+                          style: AppTypography.caption,
+                        ),
                       ],
                     ),
                   ),
@@ -807,27 +990,59 @@ class _TrackTab extends ConsumerWidget {
               const Divider(color: AppColors.surfaceBorder, height: AppSpacing.lg),
               Row(
                 children: [
-                  const Icon(Icons.shield_rounded,
-                      color: AppColors.textSecondary, size: 20),
+                  const Icon(
+                    Icons.shield_rounded,
+                    color: AppColors.textTertiary,
+                    size: 20,
+                  ),
                   const SizedBox(width: AppSpacing.sm),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text('Live Beacon Safety', style: AppTypography.bodyMedium),
-                        Text('Share real-time coordinates with emergency contacts',
-                            style: AppTypography.caption),
+                        Row(
+                          children: [
+                            const Flexible(
+                              child: Text(
+                                'Live Beacon Safety',
+                                style: AppTypography.bodyMedium,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            const SizedBox(width: AppSpacing.xs),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: AppSpacing.xs,
+                                vertical: AppSpacing.xxxs,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppColors.surfaceBase,
+                                borderRadius: BorderRadius.circular(AppSpacing.radiusSm),
+                                border: Border.all(color: AppColors.surfaceBorder),
+                              ),
+                              child: Text(
+                                'COMING SOON',
+                                style: AppTypography.badge.copyWith(
+                                  color: AppColors.textSecondary,
+                                  fontSize: 9,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: AppSpacing.xxxs),
+                        const Text(
+                          'Share real-time coordinates with trusted contacts (Not an emergency service — in an emergency, call 911)',
+                          style: AppTypography.caption,
+                        ),
                       ],
                     ),
                   ),
-                  Switch.adaptive(
-                    value: prefs.liveBeaconEnabled,
-                    activeTrackColor: AppColors.primary,
-                    onChanged: (val) {
-                      ref
-                          .read(trackingPreferencesProvider.notifier)
-                          .toggleLiveBeacon(val);
-                    },
+                  const SizedBox(width: AppSpacing.xs),
+                  const Switch.adaptive(
+                    value: false,
+                    onChanged: null,
                   ),
                 ],
               ),
@@ -848,7 +1063,15 @@ class _TrackTab extends ConsumerWidget {
       children: [
         Icon(icon, color: AppColors.textSecondary, size: 20),
         const SizedBox(width: AppSpacing.sm),
-        Expanded(child: Text(title, style: AppTypography.bodyMedium)),
+        Expanded(
+          child: Text(
+            title,
+            style: AppTypography.bodyMedium,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+        const SizedBox(width: AppSpacing.sm),
         Text(
           value,
           style: AppTypography.caption.copyWith(
@@ -876,13 +1099,26 @@ class _ClubsTab extends ConsumerWidget {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text('Local Clubs', style: AppTypography.titleLarge),
-                Text('Taguig & BGC Community', style: AppTypography.caption),
-              ],
+            const Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Local Clubs',
+                    style: AppTypography.titleLarge,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  Text(
+                    'Taguig & BGC Community',
+                    style: AppTypography.caption,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ),
             ),
+            const SizedBox(width: AppSpacing.sm),
             Container(
               padding: const EdgeInsets.symmetric(
                 horizontal: AppSpacing.sm,
@@ -893,8 +1129,10 @@ class _ClubsTab extends ConsumerWidget {
                 borderRadius: BorderRadius.circular(AppSpacing.radiusSm),
               ),
               child: Text(
-                'SPRINT 2 HUB',
-                style: AppTypography.badge.copyWith(color: AppColors.electricCobalt),
+                'LOCAL CLUBS',
+                style: AppTypography.badge.copyWith(
+                  color: AppColors.electricCobaltText,
+                ),
               ),
             ),
           ],
@@ -927,43 +1165,66 @@ class _ClubsTab extends ConsumerWidget {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(club.name, style: AppTypography.titleMedium),
-                          Text(club.neighborhood, style: AppTypography.caption),
+                          Text(
+                            club.name,
+                            style: AppTypography.titleMedium,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          Text(
+                            club.neighborhood,
+                            style: AppTypography.caption,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ],
                       ),
                     ),
+                    const SizedBox(width: AppSpacing.xs),
                     BouncyPressable(
-                      onTap: () {
-                        ref.read(clubsProvider.notifier).toggleJoin(club.id);
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(
-                              !club.isJoined
-                                  ? 'Joined ${club.name}! 🐝'
-                                  : 'Left ${club.name}',
-                            ),
-                            behavior: SnackBarBehavior.floating,
-                          ),
-                        );
-                      },
                       child: club.isJoined
-                          ? ElevatedButton.icon(
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: AppColors.primary,
-                                foregroundColor: AppColors.onPrimary,
-                                minimumSize: const Size(88, 32),
-                                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
+                          ? OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                backgroundColor: AppColors.primaryMuted,
+                                foregroundColor: AppColors.primary,
+                                side: BorderSide(
+                                  color: AppColors.primary.withValues(alpha: 0.55),
+                                ),
+                                minimumSize: const Size(
+                                  96,
+                                  AppSpacing.minTouchTarget,
+                                ),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: AppSpacing.sm,
+                                ),
                               ),
-                              icon: const Icon(Icons.check_rounded, size: 14),
-                              label: const Text('JOINED', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800)),
+                              icon: const Icon(Icons.check_rounded, size: 15),
+                              label: const Text(
+                                'JOINED',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
                               onPressed: () {
                                 ref.read(clubsProvider.notifier).toggleJoin(club.id);
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text('Left ${club.name}'),
+                                    behavior: SnackBarBehavior.floating,
+                                  ),
+                                );
                               },
                             )
                           : OutlinedButton(
                               style: OutlinedButton.styleFrom(
-                                minimumSize: const Size(72, 32),
-                                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
+                                minimumSize: const Size(
+                                  80,
+                                  AppSpacing.minTouchTarget,
+                                ),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: AppSpacing.sm,
+                                ),
                               ),
                               onPressed: () {
                                 ref.read(clubsProvider.notifier).toggleJoin(club.id);
@@ -974,7 +1235,10 @@ class _ClubsTab extends ConsumerWidget {
                                   ),
                                 );
                               },
-                              child: const Text('JOIN', style: TextStyle(fontSize: 12)),
+                              child: const Text(
+                                'JOIN',
+                                style: TextStyle(fontSize: 12),
+                              ),
                             ),
                     ),
                   ],
@@ -982,7 +1246,10 @@ class _ClubsTab extends ConsumerWidget {
                 const SizedBox(height: AppSpacing.sm),
                 Text(
                   club.description,
-                  style: AppTypography.bodyMedium.copyWith(color: AppColors.textSecondary, fontSize: 13),
+                  style: AppTypography.bodyMedium.copyWith(
+                    color: AppColors.textSecondary,
+                    fontSize: 13,
+                  ),
                 ),
                 const SizedBox(height: AppSpacing.md),
                 const Divider(color: AppColors.surfaceBorder, height: 1),
@@ -991,19 +1258,30 @@ class _ClubsTab extends ConsumerWidget {
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Row(
+                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        const Icon(Icons.people_alt_rounded,
-                            color: AppColors.textTertiary, size: 14),
+                        const Icon(
+                          Icons.people_alt_rounded,
+                          color: AppColors.textTertiary,
+                          size: 14,
+                        ),
                         const SizedBox(width: AppSpacing.xxs),
-                        Text('${club.members} active runners',
-                            style: AppTypography.caption),
+                        Text(
+                          '${club.members} active runners',
+                          style: AppTypography.caption,
+                        ),
                       ],
                     ),
-                    Text(
-                      club.schedule,
-                      style: AppTypography.caption.copyWith(
-                        color: AppColors.primary,
-                        fontWeight: FontWeight.w600,
+                    const SizedBox(width: AppSpacing.sm),
+                    Flexible(
+                      child: Text(
+                        club.schedule,
+                        style: AppTypography.caption.copyWith(
+                          color: AppColors.primary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
                     ),
                   ],
@@ -1044,17 +1322,24 @@ class _ProfileTab extends ConsumerWidget {
         Center(
           child: Column(
             children: [
-              CircleAvatar(
+              const CircleAvatar(
                 radius: 40,
                 backgroundColor: AppColors.primaryMuted,
-                child: const Text('🏃', style: TextStyle(fontSize: 40)),
+                child: Text('🏃', style: TextStyle(fontSize: 40)),
               ),
               const SizedBox(height: AppSpacing.md),
-              Text(displayName, style: AppTypography.titleLarge),
+              Text(
+                displayName,
+                style: AppTypography.titleLarge,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
               const SizedBox(height: AppSpacing.xxs),
               Text(
-                user?.email ?? 'anonymous@blee.app',
+                user?.email ?? 'Guest Session',
                 style: AppTypography.caption,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
               const SizedBox(height: AppSpacing.sm),
               Container(
@@ -1092,15 +1377,22 @@ class _ProfileTab extends ConsumerWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('IDENTITY COMMITMENT', style: AppTypography.badge),
+              const Text('IDENTITY COMMITMENT', style: AppTypography.sectionHeader),
               const SizedBox(height: AppSpacing.md),
-              _detailRow('Motivation Anchor',
-                  profile?.identityGoal ?? 'Mental clarity & fitness'),
+              _detailRow(
+                'Motivation Anchor',
+                _formatIdentityGoal(profile?.identityGoal),
+              ),
               const Divider(color: AppColors.surfaceBorder, height: AppSpacing.lg),
-              _detailRow('Weekly Rhythm Target',
-                  '${profile?.weeklyRhythmTarget ?? 3} runs per week'),
+              _detailRow(
+                'Weekly Rhythm Target',
+                '${profile?.weeklyRhythmTarget ?? 3} runs per week',
+              ),
               const Divider(color: AppColors.surfaceBorder, height: AppSpacing.lg),
-              _detailRow('Community Cluster', 'Bonifacio Global City (BGC)'),
+              _detailRow(
+                'Community Cluster',
+                profile?.city ?? 'Bonifacio Global City (BGC)',
+              ),
               const Divider(color: AppColors.surfaceBorder, height: AppSpacing.lg),
               _detailRow('Onboarding Status', 'Complete ✓'),
             ],
@@ -1111,17 +1403,20 @@ class _ProfileTab extends ConsumerWidget {
 
         // Edit Profile & Goals Button
         BouncyPressable(
-          onTap: () => _showEditProfileModal(context, profile, ref),
           child: ElevatedButton.icon(
             style: ElevatedButton.styleFrom(
-              minimumSize: const Size.fromHeight(48),
+              minimumSize: const Size.fromHeight(AppSpacing.minTouchTarget),
               backgroundColor: AppColors.surfaceElevated,
               foregroundColor: AppColors.textPrimary,
               side: const BorderSide(color: AppColors.surfaceBorder),
             ),
-            icon: const Icon(Icons.edit_note_rounded, size: 20, color: AppColors.primary),
+            icon: const Icon(
+              Icons.edit_note_rounded,
+              size: 20,
+              color: AppColors.primary,
+            ),
             label: const Text('EDIT PROFILE & GOALS'),
-            onPressed: () => _showEditProfileModal(context, profile, ref),
+            onPressed: () => _showEditProfileModal(context, profile),
           ),
         ),
 
@@ -1129,14 +1424,11 @@ class _ProfileTab extends ConsumerWidget {
 
         // Sign Out Button
         BouncyPressable(
-          onTap: () async {
-            await ref.read(authNotifierProvider.notifier).signOut();
-          },
           child: OutlinedButton.icon(
             style: OutlinedButton.styleFrom(
-              foregroundColor: AppColors.danger,
-              side: const BorderSide(color: AppColors.danger),
-              minimumSize: const Size.fromHeight(48),
+              foregroundColor: AppColors.dangerText,
+              side: const BorderSide(color: AppColors.dangerText),
+              minimumSize: const Size.fromHeight(AppSpacing.minTouchTarget),
             ),
             icon: const Icon(Icons.logout_rounded, size: 20),
             label: const Text('SIGN OUT'),
@@ -1153,12 +1445,25 @@ class _ProfileTab extends ConsumerWidget {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Text(label, style: AppTypography.bodyMedium),
-        Text(
-          value,
-          style: AppTypography.caption.copyWith(
-            color: AppColors.textPrimary,
-            fontWeight: FontWeight.w600,
+        Flexible(
+          child: Text(
+            label,
+            style: AppTypography.bodyMedium,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+        const SizedBox(width: AppSpacing.md),
+        Flexible(
+          child: Text(
+            value,
+            style: AppTypography.caption.copyWith(
+              color: AppColors.textPrimary,
+              fontWeight: FontWeight.w600,
+            ),
+            textAlign: TextAlign.end,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
           ),
         ),
       ],
@@ -1168,153 +1473,11 @@ class _ProfileTab extends ConsumerWidget {
 
 // ── Interactive Modal Bottom Sheets ───────────────────────────────────────────
 
-void _showRunningConditionsSheet(BuildContext context) {
-  showModalBottomSheet<void>(
-    context: context,
-    backgroundColor: AppColors.surfaceElevated,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(AppSpacing.radiusXl)),
-    ),
-    builder: (ctx) {
-      return Padding(
-        padding: AppSpacing.screenPadding,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('Atmospheric Telemetry', style: AppTypography.titleMedium),
-                    Text('Bonifacio Global City Microclimate', style: AppTypography.caption),
-                  ],
-                ),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: AppColors.success.withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(AppSpacing.radiusSm),
-                  ),
-                  child: Text('OPTIMAL', style: AppTypography.badge.copyWith(color: AppColors.success)),
-                ),
-              ],
-            ),
-            const SizedBox(height: AppSpacing.lg),
-            Container(
-              padding: AppSpacing.paddingMd,
-              decoration: BoxDecoration(
-                color: AppColors.surfaceBase,
-                borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
-                border: Border.all(color: AppColors.surfaceBorder),
-              ),
-              child: Column(
-                children: [
-                  _telemetryRow('Surface Temperature', '24°C (Feels 25°C)', Icons.thermostat_rounded, AppColors.warning),
-                  const Divider(color: AppColors.surfaceBorder, height: AppSpacing.md),
-                  _telemetryRow('Relative Humidity', '74% (Optimal Vapor Pressure)', Icons.water_drop_rounded, AppColors.electricCobalt),
-                  const Divider(color: AppColors.surfaceBorder, height: AppSpacing.md),
-                  _telemetryRow('Air Quality Index', 'AQI 28 · EXCELLENT', Icons.air_rounded, AppColors.success),
-                  const Divider(color: AppColors.surfaceBorder, height: AppSpacing.md),
-                  _telemetryRow('Wind Vectors', '9 km/h NE (Gentle Tail-breeze)', Icons.navigation_rounded, AppColors.textSecondary),
-                  const Divider(color: AppColors.surfaceBorder, height: AppSpacing.md),
-                  _telemetryRow('Solar Cadence', 'Sunrise 6:02 AM · Sunset 5:58 PM', Icons.wb_sunny_rounded, AppColors.warning),
-                ],
-              ),
-            ),
-            const SizedBox(height: AppSpacing.md),
-            Text(
-              '💡 Coach Recommendation: Prime atmospheric window for aerobic tempo intervals or continuous endurance volume.',
-              style: AppTypography.caption.copyWith(color: AppColors.textSecondary),
-            ),
-            const SizedBox(height: AppSpacing.lg),
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton(
-                onPressed: () {
-                  Navigator.pop(ctx);
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Telemetry refreshed with live BGC sensor grid! ☀️'),
-                      behavior: SnackBarBehavior.floating,
-                    ),
-                  );
-                },
-                child: const Text('REFRESH SENSOR TELEMETRY'),
-              ),
-            ),
-            const SizedBox(height: AppSpacing.md),
-          ],
-        ),
-      );
-    },
-  );
-}
-
-void _showSystemsDiagnosticsSheet(BuildContext context) {
-  showModalBottomSheet<void>(
-    context: context,
-    backgroundColor: AppColors.surfaceElevated,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(AppSpacing.radiusXl)),
-    ),
-    builder: (ctx) {
-      return Padding(
-        padding: AppSpacing.screenPadding,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Blee Systems Diagnostics', style: AppTypography.titleMedium),
-            Text('Real-time infrastructure and sensor status', style: AppTypography.caption),
-            const SizedBox(height: AppSpacing.lg),
-            Container(
-              padding: AppSpacing.paddingMd,
-              decoration: BoxDecoration(
-                color: AppColors.surfaceBase,
-                borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
-                border: Border.all(color: AppColors.surfaceBorder),
-              ),
-              child: Column(
-                children: [
-                  _telemetryRow('GPS Telemetry Engine', 'ONLINE (< 3ms write latency)', Icons.gps_fixed_rounded, AppColors.success),
-                  const Divider(color: AppColors.surfaceBorder, height: AppSpacing.md),
-                  _telemetryRow('Cloud Database (Supabase)', 'CONNECTED (Realtime active)', Icons.cloud_done_rounded, AppColors.success),
-                  const Divider(color: AppColors.surfaceBorder, height: AppSpacing.md),
-                  _telemetryRow('Identity Guard (Firebase)', 'AUTHENTICATED (JWT valid)', Icons.security_rounded, AppColors.success),
-                  const Divider(color: AppColors.surfaceBorder, height: AppSpacing.md),
-                  _telemetryRow('Media Edge (Cloudflare R2)', 'ONLINE (Receipt CDN ready)', Icons.speed_rounded, AppColors.success),
-                ],
-              ),
-            ),
-            const SizedBox(height: AppSpacing.lg),
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton.icon(
-                icon: const Icon(Icons.network_ping_rounded, size: 18),
-                label: const Text('RUN EDGE PING TEST'),
-                onPressed: () {
-                  Navigator.pop(ctx);
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Ping roundtrip: 38ms · All subsystems operational! 🚀'),
-                      behavior: SnackBarBehavior.floating,
-                    ),
-                  );
-                },
-              ),
-            ),
-            const SizedBox(height: AppSpacing.md),
-          ],
-        ),
-      );
-    },
-  );
-}
-
-void _showEventDetailsSheet(BuildContext context, CommunityEvent event, WidgetRef ref) {
+void _showEventDetailsSheet(
+  BuildContext context,
+  CommunityEvent event,
+  WidgetRef ref,
+) {
   showModalBottomSheet<void>(
     context: context,
     backgroundColor: AppColors.surfaceElevated,
@@ -1335,39 +1498,67 @@ void _showEventDetailsSheet(BuildContext context, CommunityEvent event, WidgetRe
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(event.title, style: AppTypography.titleMedium),
-                      Text('Organized by ${event.organizer}', style: AppTypography.caption),
+                      Text(
+                        event.title,
+                        style: AppTypography.titleMedium,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      Text(
+                        'Organized by ${event.organizer}',
+                        style: AppTypography.caption,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ],
                   ),
                 ),
+                const SizedBox(width: AppSpacing.sm),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm, vertical: 3),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.sm,
+                    vertical: AppSpacing.xxs,
+                  ),
                   decoration: BoxDecoration(
                     color: AppColors.primaryMuted,
                     borderRadius: BorderRadius.circular(AppSpacing.radiusSm),
                   ),
-                  child: Text(event.distance, style: AppTypography.badge.copyWith(color: AppColors.primary)),
+                  child: Text(
+                    event.distance,
+                    style: AppTypography.badge.copyWith(color: AppColors.primary),
+                  ),
                 ),
               ],
             ),
             const SizedBox(height: AppSpacing.md),
             Text(
               '${event.dateSchedule} · ${event.location}',
-              style: AppTypography.bodyMedium.copyWith(color: AppColors.primary, fontWeight: FontWeight.w600),
+              style: AppTypography.bodyMedium.copyWith(
+                color: AppColors.primary,
+                fontWeight: FontWeight.w600,
+              ),
             ),
             const SizedBox(height: AppSpacing.sm),
-            Text(event.routeDescription, style: AppTypography.bodyMedium.copyWith(color: AppColors.textSecondary)),
+            Text(
+              event.routeDescription,
+              style: AppTypography.bodyMedium.copyWith(
+                color: AppColors.textSecondary,
+              ),
+            ),
             const SizedBox(height: AppSpacing.md),
-            Text('PACE GROUPS', style: AppTypography.badge),
+            const Text('PACE GROUPS', style: AppTypography.sectionHeader),
             const SizedBox(height: AppSpacing.xs),
             Wrap(
               spacing: AppSpacing.xs,
+              runSpacing: AppSpacing.xs,
               children: event.paceGroups
-                  .map((g) => Chip(
-                        label: Text(g, style: const TextStyle(fontSize: 11)),
-                        backgroundColor: AppColors.surfaceBase,
-                        side: const BorderSide(color: AppColors.surfaceBorder),
-                      ))
+                  .map(
+                    (g) => Chip(
+                      label: Text(g, style: const TextStyle(fontSize: 11)),
+                      backgroundColor: AppColors.surfaceBase,
+                      side: const BorderSide(color: AppColors.surfaceBorder),
+                    ),
+                  )
                   .toList(),
             ),
             const SizedBox(height: AppSpacing.lg),
@@ -1375,12 +1566,19 @@ void _showEventDetailsSheet(BuildContext context, CommunityEvent event, WidgetRe
               width: double.infinity,
               child: ElevatedButton.icon(
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: event.isRsvp ? AppColors.surfaceBase : AppColors.primary,
-                  foregroundColor: event.isRsvp ? AppColors.danger : AppColors.onPrimary,
-                  side: event.isRsvp ? const BorderSide(color: AppColors.danger) : null,
+                  backgroundColor:
+                      event.isRsvp ? AppColors.surfaceBase : AppColors.primary,
+                  foregroundColor:
+                      event.isRsvp ? AppColors.dangerText : AppColors.onPrimary,
+                  side: event.isRsvp
+                      ? const BorderSide(color: AppColors.dangerText)
+                      : null,
+                  minimumSize: const Size.fromHeight(AppSpacing.minTouchTarget),
                 ),
                 icon: Icon(event.isRsvp ? Icons.close_rounded : Icons.check_rounded),
-                label: Text(event.isRsvp ? 'CANCEL MY RSVP' : 'CONFIRM RSVP FOR EVENT'),
+                label: Text(
+                  event.isRsvp ? 'CANCEL MY RSVP' : 'CONFIRM RSVP FOR EVENT',
+                ),
                 onPressed: () {
                   ref.read(communityEventsProvider.notifier).toggleRsvp(event.id);
                   Navigator.pop(ctx);
@@ -1405,11 +1603,7 @@ void _showEventDetailsSheet(BuildContext context, CommunityEvent event, WidgetRe
   );
 }
 
-void _showEditProfileModal(BuildContext context, ProfileEntity? profile, WidgetRef ref) {
-  final nameCtrl = TextEditingController(text: profile?.displayName ?? '');
-  int selectedTarget = profile?.weeklyRhythmTarget ?? 3;
-  String selectedMotivation = profile?.identityGoal ?? 'Mental clarity & fitness';
-
+void _showEditProfileModal(BuildContext context, ProfileEntity? profile) {
   showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
@@ -1417,128 +1611,247 @@ void _showEditProfileModal(BuildContext context, ProfileEntity? profile, WidgetR
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(AppSpacing.radiusXl)),
     ),
-    builder: (ctx) {
-      return StatefulBuilder(
-        builder: (context, setModalState) {
-          return Padding(
-            padding: EdgeInsets.only(
-              left: AppSpacing.lg,
-              right: AppSpacing.lg,
-              top: AppSpacing.lg,
-              bottom: MediaQuery.of(context).viewInsets.bottom + AppSpacing.lg,
+    builder: (_) => _EditProfileSheet(profile: profile),
+  );
+}
+
+class _EditProfileSheet extends ConsumerStatefulWidget {
+  final ProfileEntity? profile;
+
+  const _EditProfileSheet({required this.profile});
+
+  @override
+  ConsumerState<_EditProfileSheet> createState() => _EditProfileSheetState();
+}
+
+class _EditProfileSheetState extends ConsumerState<_EditProfileSheet> {
+  late final TextEditingController _nameController;
+  late String _selectedTier;
+  late int _selectedTarget;
+  late String _selectedMotivationKey;
+  bool _isSaving = false;
+  String? _errorText;
+
+  static const _tiers = [
+    (id: 'pacer', label: 'Pacer'),
+    (id: 'strider', label: 'Strider'),
+    (id: 'elite', label: 'Elite'),
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _nameController = TextEditingController(text: widget.profile?.displayName ?? '');
+    _selectedTier = widget.profile?.tier ?? 'pacer';
+    _selectedTarget = widget.profile?.weeklyRhythmTarget ?? 3;
+    _selectedMotivationKey = _resolveIdentityGoalKey(widget.profile?.identityGoal);
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _saveProfile() async {
+    final trimmedName = _nameController.text.trim();
+    if (trimmedName.isEmpty) {
+      setState(() => _errorText = 'Please enter a runner display name.');
+      return;
+    }
+
+    final user = ref.read(authStateProvider).value;
+    if (user == null) {
+      setState(() => _errorText = 'You must be signed in to update your profile.');
+      return;
+    }
+
+    setState(() {
+      _isSaving = true;
+      _errorText = null;
+    });
+
+    final result = await ref.read(profileRepositoryProvider).updateProfile(
+          uid: user.id,
+          displayName: trimmedName,
+          tier: _selectedTier,
+          weeklyRhythmTarget: _selectedTarget,
+          identityGoal: _selectedMotivationKey,
+        );
+
+    if (!mounted) return;
+
+    result.fold(
+      onSuccess: (_) {
+        final messenger = ScaffoldMessenger.of(context);
+        Navigator.of(context).pop();
+        messenger.showSnackBar(
+          const SnackBar(
+            content: Text('Profile & weekly rhythm target updated! 🐝'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      },
+      onFailure: (message) {
+        setState(() {
+          _isSaving = false;
+          _errorText = message.isNotEmpty
+              ? message
+              : 'Could not save profile. Please try again.';
+        });
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: EdgeInsets.only(
+        left: AppSpacing.lg,
+        right: AppSpacing.lg,
+        top: AppSpacing.lg,
+        bottom: MediaQuery.of(context).viewInsets.bottom + AppSpacing.lg,
+      ),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Expanded(
+                  child: Text(
+                    'Edit Runner Profile & Goals',
+                    style: AppTypography.titleMedium,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Close',
+                  icon: const Icon(Icons.close_rounded, color: AppColors.textSecondary),
+                  onPressed: _isSaving ? null : () => Navigator.of(context).pop(),
+                ),
+              ],
             ),
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Edit Runner Profile & Goals', style: AppTypography.titleMedium),
-                  const SizedBox(height: AppSpacing.md),
-                  TextField(
-                    controller: nameCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Runner Display Name',
-                      prefixIcon: Icon(Icons.person_rounded),
-                    ),
+            const SizedBox(height: AppSpacing.md),
+            TextField(
+              controller: _nameController,
+              maxLength: 50,
+              enabled: !_isSaving,
+              decoration: const InputDecoration(
+                labelText: 'Runner Display Name',
+                prefixIcon: Icon(Icons.person_rounded),
+              ),
+              onChanged: (_) {
+                if (_errorText != null) {
+                  setState(() => _errorText = null);
+                }
+              },
+            ),
+            const SizedBox(height: AppSpacing.md),
+            const Text('IDENTITY TIER', style: AppTypography.sectionHeader),
+            const SizedBox(height: AppSpacing.xs),
+            Wrap(
+              spacing: AppSpacing.xs,
+              runSpacing: AppSpacing.xs,
+              children: _tiers.map((tier) {
+                final isSelected = _selectedTier == tier.id;
+                return ChoiceChip(
+                  label: Text(tier.label),
+                  selected: isSelected,
+                  selectedColor: AppColors.primary,
+                  labelStyle: TextStyle(
+                    color: isSelected ? AppColors.onPrimary : AppColors.textPrimary,
+                    fontWeight: FontWeight.w700,
                   ),
-                  const SizedBox(height: AppSpacing.lg),
-                  Text('WEEKLY RHYTHM GOAL ($selectedTarget RUNS/WEEK)', style: AppTypography.badge),
-                  const SizedBox(height: AppSpacing.xs),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [2, 3, 4, 5, 6].map((target) {
-                      final isSel = selectedTarget == target;
-                      return ChoiceChip(
-                        label: Text('$target runs'),
-                        selected: isSel,
-                        selectedColor: AppColors.primary,
-                        labelStyle: TextStyle(
-                          color: isSel ? AppColors.onPrimary : AppColors.textPrimary,
-                          fontWeight: FontWeight.w700,
+                  onSelected: _isSaving
+                      ? null
+                      : (_) => setState(() => _selectedTier = tier.id),
+                );
+              }).toList(),
+            ),
+            const SizedBox(height: AppSpacing.lg),
+            Text(
+              'WEEKLY RHYTHM GOAL ($_selectedTarget RUNS/WEEK)',
+              style: AppTypography.sectionHeader,
+            ),
+            const SizedBox(height: AppSpacing.xs),
+            Wrap(
+              spacing: AppSpacing.xs,
+              runSpacing: AppSpacing.xs,
+              children: [2, 3, 4, 5, 6].map((target) {
+                final isSelected = _selectedTarget == target;
+                return ChoiceChip(
+                  label: Text('$target runs'),
+                  selected: isSelected,
+                  selectedColor: AppColors.primary,
+                  labelStyle: TextStyle(
+                    color: isSelected ? AppColors.onPrimary : AppColors.textPrimary,
+                    fontWeight: FontWeight.w700,
+                  ),
+                  onSelected: _isSaving
+                      ? null
+                      : (_) => setState(() => _selectedTarget = target),
+                );
+              }).toList(),
+            ),
+            const SizedBox(height: AppSpacing.lg),
+            const Text('MOTIVATION ANCHOR', style: AppTypography.sectionHeader),
+            const SizedBox(height: AppSpacing.xs),
+            Wrap(
+              spacing: AppSpacing.xs,
+              runSpacing: AppSpacing.xs,
+              children: _kIdentityGoalLabels.entries.map((entry) {
+                final isSelected = _selectedMotivationKey == entry.key;
+                return ChoiceChip(
+                  label: Text(entry.value, style: const TextStyle(fontSize: 12)),
+                  selected: isSelected,
+                  selectedColor: AppColors.primary,
+                  labelStyle: TextStyle(
+                    color: isSelected ? AppColors.onPrimary : AppColors.textPrimary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  onSelected: _isSaving
+                      ? null
+                      : (_) => setState(() => _selectedMotivationKey = entry.key),
+                );
+              }).toList(),
+            ),
+            if (_errorText != null) ...[
+              const SizedBox(height: AppSpacing.md),
+              Text(
+                _errorText!,
+                style: AppTypography.bodyMedium.copyWith(
+                  color: AppColors.dangerText,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+            const SizedBox(height: AppSpacing.xl),
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  minimumSize: const Size.fromHeight(AppSpacing.minTouchTarget),
+                ),
+                onPressed: _isSaving ? null : _saveProfile,
+                child: _isSaving
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2.5,
+                          color: AppColors.onPrimary,
                         ),
-                        onSelected: (_) {
-                          setModalState(() => selectedTarget = target);
-                        },
-                      );
-                    }).toList(),
-                  ),
-                  const SizedBox(height: AppSpacing.lg),
-                  Text('MOTIVATION ANCHOR', style: AppTypography.badge),
-                  const SizedBox(height: AppSpacing.xs),
-                  Wrap(
-                    spacing: AppSpacing.xs,
-                    runSpacing: AppSpacing.xs,
-                    children: [
-                      'Mental clarity & fitness',
-                      'Aerobic endurance',
-                      'Sub-4 Marathon chase',
-                      'Social community runs',
-                    ].map((m) {
-                      final isSel = selectedMotivation == m;
-                      return ChoiceChip(
-                        label: Text(m, style: const TextStyle(fontSize: 12)),
-                        selected: isSel,
-                        selectedColor: AppColors.primary,
-                        labelStyle: TextStyle(
-                          color: isSel ? AppColors.onPrimary : AppColors.textPrimary,
-                          fontWeight: FontWeight.w600,
-                        ),
-                        onSelected: (_) {
-                          setModalState(() => selectedMotivation = m);
-                        },
-                      );
-                    }).toList(),
-                  ),
-                  const SizedBox(height: AppSpacing.xl),
-                  SizedBox(
-                    width: double.infinity,
-                    child: ElevatedButton(
-                      onPressed: () async {
-                        final user = ref.read(authStateProvider).value;
-                        if (user != null) {
-                          await ref.read(profileRepositoryProvider).updateProfile(
-                                uid: user.id,
-                                displayName: nameCtrl.text.trim(),
-                                weeklyRhythmTarget: selectedTarget,
-                                identityGoal: selectedMotivation,
-                              );
-                        }
-                        if (!context.mounted) return;
-                        Navigator.pop(ctx);
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Profile & weekly rhythm target updated! 🐝'),
-                            behavior: SnackBarBehavior.floating,
-                          ),
-                        );
-                      },
-                      child: const Text('SAVE CHANGES'),
-                    ),
-                  ),
-                ],
+                      )
+                    : const Text('SAVE CHANGES'),
               ),
             ),
-          );
-        },
-      );
-    },
-  );
-}
-
-Widget _telemetryRow(String label, String value, IconData icon, Color color) {
-  return Row(
-    children: [
-      Icon(icon, color: color, size: 18),
-      const SizedBox(width: AppSpacing.sm),
-      Expanded(child: Text(label, style: AppTypography.bodyMedium.copyWith(fontSize: 13))),
-      Text(
-        value,
-        style: AppTypography.caption.copyWith(
-          color: color,
-          fontWeight: FontWeight.w700,
+          ],
         ),
       ),
-    ],
-  );
+    );
+  }
 }
-

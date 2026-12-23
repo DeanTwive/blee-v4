@@ -67,6 +67,15 @@ abstract final class GpsFilter {
     double? speedMetersPerSec,
     double? maxAccuracy,
   }) {
+    if (!latitude.isFinite ||
+        !longitude.isFinite ||
+        !accuracy.isFinite ||
+        (speedMetersPerSec != null && !speedMetersPerSec.isFinite)) {
+      return GpsValidationResult.rejected('Non-finite telemetry value');
+    }
+    if (latitude == 0.0 && longitude == 0.0) {
+      return GpsValidationResult.rejected('Null Island (0.0, 0.0) coordinate');
+    }
     if (latitude < -90.0 || latitude > 90.0) {
       return GpsValidationResult.rejected('Latitude out of bounds');
     }
@@ -90,9 +99,12 @@ abstract final class GpsFilter {
   /// 1-Pole Recursive Low-Pass Filter on Doppler Speed.
   /// Smooths out 1 Hz GPS speed noise: v_smooth = 0.6 * v_raw + 0.4 * v_prev.
   static double filterDopplerSpeed(double rawSpeed, double previousSmoothedSpeed) {
-    if (rawSpeed < 0) return 0.0;
+    final safePrev = (previousSmoothedSpeed.isFinite && previousSmoothedSpeed >= 0)
+        ? previousSmoothedSpeed
+        : 0.0;
+    if (!rawSpeed.isFinite || rawSpeed < 0) return 0.0;
     const alpha = 0.6;
-    return (alpha * rawSpeed) + ((1.0 - alpha) * previousSmoothedSpeed);
+    return (alpha * rawSpeed) + ((1.0 - alpha) * safePrev);
   }
 
   /// Athletic Pace Speed Filter:
@@ -106,20 +118,24 @@ abstract final class GpsFilter {
     required double previousSmoothedSpeed,
     double defaultAlpha = 0.18,
   }) {
-    if (rawSpeed < 0 || rawSpeed.isNaN) return 0.0;
-    if (rawSpeed <= 0.1 && previousSmoothedSpeed <= 0.3) return 0.0;
+    final safePrev = (previousSmoothedSpeed.isFinite && previousSmoothedSpeed >= 0)
+        ? previousSmoothedSpeed
+        : 0.0;
+    final alpha = defaultAlpha.isFinite ? defaultAlpha.clamp(0.0, 1.0) : 0.18;
+    if (!rawSpeed.isFinite || rawSpeed < 0) return 0.0;
+    if (rawSpeed <= 0.1 && safePrev <= 0.3) return 0.0;
 
     // Fast-attack: if starting from stationary or coming out of a pause
-    if (previousSmoothedSpeed <= 0.2 && rawSpeed > 0.6) {
+    if (safePrev <= 0.2 && rawSpeed > 0.6) {
       return rawSpeed;
     }
 
     // Gentle decay when slowing down significantly or stopping
-    if (rawSpeed < 0.3 && previousSmoothedSpeed > 0.5) {
-      return previousSmoothedSpeed * 0.75;
+    if (rawSpeed < 0.3 && safePrev > 0.5) {
+      return safePrev * 0.75;
     }
 
-    return (defaultAlpha * rawSpeed) + ((1.0 - defaultAlpha) * previousSmoothedSpeed);
+    return (alpha * rawSpeed) + ((1.0 - alpha) * safePrev);
   }
 
   /// Converts a physical speed in meters/second to pace in seconds/km.
@@ -198,7 +214,13 @@ abstract final class GpsFilter {
     required double gradientFraction,
     double runnerWeightKg = 70.0,
   }) {
-    if (speedMps <= 0.2) return 0.0; // Stationary energy handled by BMR if desired
+    if (!speedMps.isFinite ||
+        !gradientFraction.isFinite ||
+        !runnerWeightKg.isFinite ||
+        speedMps <= 0.2 ||
+        runnerWeightKg <= 0) {
+      return 0.0; // Stationary energy handled by BMR if desired
+    }
 
     final speedMPerMin = speedMps * 60.0;
     final speedKmH = speedMps * 3.6;
@@ -257,8 +279,9 @@ abstract final class GpsFilter {
             math.cos(_rad(lat2)) *
             math.sin(dLon / 2) *
             math.sin(dLon / 2);
+    final clampedA = a.clamp(0.0, 1.0);
 
-    final c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a));
+    final c = 2 * math.atan2(math.sqrt(clampedA), math.sqrt(1.0 - clampedA));
     return r * c;
   }
 
@@ -336,7 +359,7 @@ abstract final class GpsFilter {
     int bestKmIndex = 0;
     double accumulatedDistance = 0;
     int kmIndex = 0;
-    DateTime? kmStart;
+    DateTime kmStart = breadcrumbs.first.timestamp;
 
     for (int i = 1; i < breadcrumbs.length; i++) {
       final prev = breadcrumbs[i - 1];
@@ -351,7 +374,6 @@ abstract final class GpsFilter {
       accumulatedDistance += delta;
 
       if (accumulatedDistance >= 1000.0) {
-        kmStart ??= prev.timestamp;
         final kmDurationSeconds =
             curr.timestamp.difference(kmStart).inSeconds.toDouble();
         if (kmDurationSeconds > 0) {

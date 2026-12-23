@@ -20,7 +20,7 @@ class StepRhythm extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final selected = ref.watch(onboardingNotifierProvider).weeklyRhythmTarget;
 
-    return Padding(
+    return SingleChildScrollView(
       padding: AppSpacing.screenPadding,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -36,7 +36,7 @@ class StepRhythm extends ConsumerWidget {
           ),
           const SizedBox(height: AppSpacing.xs),
           Text(
-            'Blee will protect your streak. Choose honestly.',
+            'Build a weekly rhythm — not a stressful daily streak. Rest days are part of running.',
             style: AppTypography.bodyMedium,
           ),
           const SizedBox(height: AppSpacing.xl),
@@ -63,40 +63,45 @@ class StepRhythm extends ConsumerWidget {
                   3 => dayIdx == 1 || dayIdx == 3 || dayIdx == 5, // Tue, Thu, Sat
                   _ => dayIdx == 0 || dayIdx == 2 || dayIdx == 4 || dayIdx == 6, // Mon, Wed, Fri, Sun
                 };
-                return Column(
-                  children: [
-                    AnimatedContainer(
-                      duration: const Duration(milliseconds: 250),
-                      width: 32,
-                      height: 32,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
+                return Flexible(
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 250),
+                    width: 32,
+                    height: 32,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: isRunDay
+                          ? AppColors.primary
+                          : AppColors.surfaceBase,
+                      border: Border.all(
                         color: isRunDay
                             ? AppColors.primary
-                            : AppColors.surfaceBase,
-                        border: Border.all(
-                          color: isRunDay ? AppColors.primary : AppColors.surfaceBorderLight,
-                        ),
-                        boxShadow: isRunDay
-                            ? [
-                                BoxShadow(
-                                  color: AppColors.primary.withValues(alpha: 0.4),
-                                  blurRadius: 8,
-                                )
-                              ]
-                            : null,
+                            : AppColors.surfaceBorderLight,
                       ),
-                      alignment: Alignment.center,
+                      boxShadow: isRunDay
+                          ? [
+                              BoxShadow(
+                                color: AppColors.primary.withValues(alpha: 0.4),
+                                blurRadius: 8,
+                              ),
+                            ]
+                          : null,
+                    ),
+                    alignment: Alignment.center,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
                       child: Text(
                         dayLetter,
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w800,
-                          color: isRunDay ? Colors.black : AppColors.textSecondary,
+                          color: isRunDay
+                              ? AppColors.onPrimary
+                              : AppColors.textSecondary,
                         ),
                       ),
                     ),
-                  ],
+                  ),
                 );
               }).toList(),
             ),
@@ -116,10 +121,14 @@ class StepRhythm extends ConsumerWidget {
                   curve: Curves.easeOut,
                   padding: AppSpacing.paddingLg,
                   decoration: BoxDecoration(
-                    color: isSelected ? AppColors.primaryMuted : AppColors.surfaceBase,
+                    color: isSelected
+                        ? AppColors.primaryMuted
+                        : AppColors.surfaceBase,
                     borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
                     border: Border.all(
-                      color: isSelected ? AppColors.primary : AppColors.surfaceBorder,
+                      color: isSelected
+                          ? AppColors.primary
+                          : AppColors.surfaceBorder,
                       width: isSelected ? 2 : 1,
                     ),
                     boxShadow: isSelected
@@ -141,7 +150,9 @@ class StepRhythm extends ConsumerWidget {
                             Text(
                               opt.label,
                               style: AppTypography.titleMedium.copyWith(
-                                color: isSelected ? AppColors.primary : AppColors.textPrimary,
+                                color: isSelected
+                                    ? AppColors.primary
+                                    : AppColors.textPrimary,
                               ),
                             ),
                             const SizedBox(height: AppSpacing.xxs),
@@ -150,8 +161,11 @@ class StepRhythm extends ConsumerWidget {
                         ),
                       ),
                       if (isSelected)
-                        const Icon(Icons.check_circle_rounded,
-                            color: AppColors.primary, size: 24),
+                        const Icon(
+                          Icons.check_circle_rounded,
+                          color: AppColors.primary,
+                          size: 24,
+                        ),
                     ],
                   ),
                 ),
@@ -168,12 +182,17 @@ class StepRhythm extends ConsumerWidget {
             ),
             child: Row(
               children: [
-                const Icon(Icons.shield_rounded, color: AppColors.success, size: 20),
+                const Icon(
+                  Icons.shield_rounded,
+                  color: AppColors.success,
+                  size: 20,
+                ),
                 const SizedBox(width: AppSpacing.sm),
                 Expanded(
                   child: Text(
-                    'Blee Pro includes Grace Weeks — 2 automatic streak protection periods per quarter.',
-                    style: AppTypography.caption.copyWith(color: AppColors.textSecondary),
+                    'Hit 4 active weeks in a row to earn a free Rhythm Shield for rest or recovery weeks.',
+                    style: AppTypography.caption
+                        .copyWith(color: AppColors.textSecondary),
                   ),
                 ),
               ],

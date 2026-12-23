@@ -34,7 +34,7 @@ class _StepProfileState extends ConsumerState<StepProfile> {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
+    return SingleChildScrollView(
       padding: AppSpacing.screenPadding,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -65,7 +65,9 @@ class _StepProfileState extends ConsumerState<StepProfile> {
                     color: AppColors.surfaceElevated,
                     borderRadius: BorderRadius.circular(AppSpacing.radiusXl),
                     border: Border.all(
-                      color: text.isNotEmpty ? AppColors.primary : AppColors.surfaceBorder,
+                      color: text.isNotEmpty
+                          ? AppColors.primary
+                          : AppColors.surfaceBorder,
                       width: 1.5,
                     ),
                     boxShadow: text.isNotEmpty
@@ -84,7 +86,7 @@ class _StepProfileState extends ConsumerState<StepProfile> {
                       Container(
                         width: 44,
                         height: 44,
-                        decoration: BoxDecoration(
+                        decoration: const BoxDecoration(
                           shape: BoxShape.circle,
                           gradient: AppColors.primaryGradient,
                         ),
@@ -94,30 +96,37 @@ class _StepProfileState extends ConsumerState<StepProfile> {
                           style: const TextStyle(
                             fontSize: 20,
                             fontWeight: FontWeight.w900,
-                            color: Colors.black,
+                            color: AppColors.onPrimary,
                           ),
                         ),
                       ),
                       const SizedBox(width: AppSpacing.md),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            text.isNotEmpty ? text : 'Your Runner Name',
-                            style: AppTypography.titleMedium.copyWith(
-                              color: text.isNotEmpty
-                                  ? AppColors.textPrimary
-                                  : AppColors.textTertiary,
+                      Flexible(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              text.isNotEmpty ? text : 'Your Runner Name',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppTypography.titleMedium.copyWith(
+                                color: text.isNotEmpty
+                                    ? AppColors.textPrimary
+                                    : AppColors.textTertiary,
+                              ),
                             ),
-                          ),
-                          Text(
-                            'Blee Runner · BGC Cluster',
-                            style: AppTypography.caption.copyWith(
-                              color: AppColors.primary,
-                              fontWeight: FontWeight.w700,
+                            Text(
+                              'Blee Runner · BGC Cluster',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppTypography.caption.copyWith(
+                                color: AppColors.primary,
+                                fontWeight: FontWeight.w700,
+                              ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ],
                   ),
@@ -129,6 +138,7 @@ class _StepProfileState extends ConsumerState<StepProfile> {
           TextFormField(
             controller: _nameController,
             autofocus: true,
+            maxLength: 50,
             textCapitalization: TextCapitalization.words,
             style: AppTypography.titleLarge,
             decoration: const InputDecoration(
@@ -145,12 +155,17 @@ class _StepProfileState extends ConsumerState<StepProfile> {
             ),
             child: Row(
               children: [
-                const Icon(Icons.info_outline_rounded, color: AppColors.primary, size: 18),
+                const Icon(
+                  Icons.info_outline_rounded,
+                  color: AppColors.primary,
+                  size: 18,
+                ),
                 const SizedBox(width: AppSpacing.sm),
                 Expanded(
                   child: Text(
                     'Your first name will appear on your Run Receipts.',
-                    style: AppTypography.bodyMedium.copyWith(color: AppColors.primary),
+                    style: AppTypography.bodyMedium
+                        .copyWith(color: AppColors.primary),
                   ),
                 ),
               ],

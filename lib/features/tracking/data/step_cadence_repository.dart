@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pedometer/pedometer.dart';
 import 'package:permission_handler/permission_handler.dart';
+import '../../../core/utils/crash_reporter.dart';
 
 final stepCadenceRepositoryProvider = Provider<StepCadenceRepository>((ref) {
   final repo = StepCadenceRepository();
@@ -39,10 +40,21 @@ class StepCadenceRepository {
   DateTime? _lastStepEventTime;
   double _lastKnownCadence = 0.0;
 
-  Stream<StepData> get stepStream {
-    _stepDataController ??= StreamController<StepData>.broadcast();
-    return _stepDataController!.stream;
+  StreamController<StepData> _ensureController() {
+    if (_stepDataController == null || _stepDataController!.isClosed) {
+      _stepDataController = StreamController<StepData>.broadcast();
+    }
+    return _stepDataController!;
   }
+
+  void _emit(StepData data) {
+    final controller = _stepDataController;
+    if (controller != null && !controller.isClosed) {
+      controller.add(data);
+    }
+  }
+
+  Stream<StepData> get stepStream => _ensureController().stream;
 
   /// Requests Activity Recognition permission.
   Future<bool> requestPermission() async {
@@ -54,7 +66,7 @@ class StepCadenceRepository {
   /// Starts listening to the hardware step counter.
   Future<void> startTracking() async {
     _cleanup();
-    _stepDataController = StreamController<StepData>.broadcast();
+    _ensureController();
     _initialHardwareSteps = null;
     _lastHardwareSteps = 0;
     _accumulatedStepsPriorToReset = 0;
@@ -70,12 +82,18 @@ class StepCadenceRepository {
 
       _stepSub = Pedometer.stepCountStream.listen(
         _onStepCount,
-        onError: (err) {
-          debugPrint('StepCadenceRepository pedometer error: $err');
+        onError: (Object err, StackTrace st) {
+          if (kDebugMode) {
+            debugPrint('StepCadenceRepository pedometer error: $err');
+          }
+          AppCrashReporter.recordError(err, st, reason: 'pedometer_stream_error');
         },
       );
-    } catch (e) {
-      debugPrint('StepCadenceRepository initialization failed: $e');
+    } catch (e, st) {
+      if (kDebugMode) {
+        debugPrint('StepCadenceRepository initialization failed: $e');
+      }
+      AppCrashReporter.recordError(e, st, reason: 'pedometer_init_error');
     }
   }
 
@@ -89,7 +107,7 @@ class StepCadenceRepository {
       _lastHardwareSteps = currentSteps;
       _lastStepEventTime = now;
       _stepHistory.add((steps: currentSteps, timestamp: now));
-      _stepDataController?.add(
+      _emit(
         const StepData(totalRunSteps: 0, currentCadenceSpm: 0.0),
       );
       return;
@@ -101,6 +119,7 @@ class StepCadenceRepository {
       _accumulatedStepsPriorToReset += (_lastHardwareSteps - _initialHardwareSteps!);
       _initialHardwareSteps = currentSteps;
       _lastHardwareSteps = currentSteps;
+      _stepHistory.clear();
     }
 
     _lastHardwareSteps = currentSteps;
@@ -124,7 +143,7 @@ class StepCadenceRepository {
 
     _lastKnownCadence = cadence;
 
-    _stepDataController?.add(
+    _emit(
       StepData(
         totalRunSteps: runSteps,
         currentCadenceSpm: cadence,
@@ -177,6 +196,7 @@ class StepCadenceRepository {
   void dispose() {
     _cleanup();
     _stepDataController?.close();
+    _stepDataController = null;
   }
 
   void _cleanup() {

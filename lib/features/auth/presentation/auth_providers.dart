@@ -1,4 +1,7 @@
+import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/utils/crash_reporter.dart';
+import '../../onboarding/presentation/onboarding_notifier.dart';
 import '../data/auth_repository.dart';
 import '../data/profile_repository.dart';
 import '../domain/profile_entity.dart';
@@ -31,18 +34,28 @@ final currentProfileProvider = StreamProvider<ProfileEntity?>((ref) {
   final authAsync = ref.watch(authStateProvider);
   return authAsync.when(
     data: (user) {
-      if (user == null) return const Stream.empty();
+      if (user == null) return Stream.value(null);
       final repo = ref.watch(profileRepositoryProvider);
-      // Ensure profile row exists (idempotent, no-op on subsequent calls)
-      repo.ensureProfileExists(
-        uid: user.id,
-        displayName: user.displayName ?? '',
-        email: user.email,
-      );
+      // Ensure profile row exists (idempotent, guarded against uncaught errors)
+      unawaited(() async {
+        try {
+          await repo.ensureProfileExists(
+            uid: user.id,
+            displayName: user.displayName ?? '',
+            email: user.email,
+          );
+        } catch (e, st) {
+          AppCrashReporter.recordError(
+            e,
+            st,
+            reason: 'currentProfileProvider.ensureProfileExists',
+          );
+        }
+      }());
       return repo.watchProfile(user.id);
     },
     loading: () => const Stream.empty(),
-    error: (error, stackTrace) => const Stream.empty(),
+    error: (error, stackTrace) => Stream.value(null),
   );
 });
 
@@ -79,6 +92,7 @@ class AuthNotifier extends Notifier<void> {
 
   Future<void> signOut() async {
     await _auth.signOut();
+    ref.invalidate(onboardingNotifierProvider);
   }
 }
 

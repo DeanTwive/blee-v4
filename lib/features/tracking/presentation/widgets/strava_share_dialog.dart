@@ -7,6 +7,7 @@ import 'package:share_plus/share_plus.dart';
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/constants/app_spacing.dart';
 import '../../../../core/constants/app_typography.dart';
+import '../../../../core/utils/crash_reporter.dart';
 import '../../../../core/utils/geo_math.dart';
 import '../../../../core/utils/local_file_saver.dart';
 import '../../domain/run_summary_entity.dart';
@@ -78,20 +79,30 @@ class _StravaShareDialogState extends State<StravaShareDialog> {
         maxHeight: 1920,
         imageQuality: 90,
       );
+      if (!mounted) return;
       if (xFile != null) {
         final bytes = await xFile.readAsBytes();
+        if (!mounted) return;
         setState(() {
           _customPhotoBytes = bytes;
           _bgSource = ShareBackgroundSource.photo;
         });
       }
-    } catch (e) {
+    } catch (e, st) {
+      AppCrashReporter.recordError(e, st, reason: 'strava_share_pick_photo');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to load image: $e')),
+          const SnackBar(
+            content: Text('Unable to load image. Please try again.'),
+          ),
         );
       }
     }
+  }
+
+  String get _safeRunIdPrefix {
+    final id = widget.run.runId;
+    return id.length >= 8 ? id.substring(0, 8) : id;
   }
 
   Future<void> _saveToLocal() async {
@@ -105,7 +116,7 @@ class _StravaShareDialogState extends State<StravaShareDialog> {
         throw Exception('Failed to generate image capture.');
       }
 
-      final fileName = 'blee_run_${widget.run.runId.substring(0, 8)}.png';
+      final fileName = 'blee_run_$_safeRunIdPrefix.png';
       final result = await saveImageBytesLocally(
         bytes: imageBytes,
         fileName: fileName,
@@ -139,12 +150,16 @@ class _StravaShareDialogState extends State<StravaShareDialog> {
           ),
         );
       }
-    } catch (e) {
+    } catch (e, st) {
+      AppCrashReporter.recordError(e, st, reason: 'strava_share_save_local');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
+          const SnackBar(
             backgroundColor: AppColors.surfaceElevated,
-            content: Text('Failed to save image: $e', style: const TextStyle(color: AppColors.danger)),
+            content: Text(
+              'Unable to save image. Please try again.',
+              style: TextStyle(color: AppColors.dangerText),
+            ),
           ),
         );
       }
@@ -170,14 +185,18 @@ class _StravaShareDialogState extends State<StravaShareDialog> {
       final distStr = run.distanceKm > 0.01 ? '${run.distanceKm.toStringAsFixed(2)} km' : '0.00 km';
       final paceStr = run.distanceKm > 0.01 ? '${GeoMath.formatPace(run.avgPaceSecondsPerKm)} /km' : '--:--';
       final timeStr = GeoMath.formatDuration(run.durationSeconds);
+      final locationPart = run.displayLocation != 'Location Unavailable'
+          ? ' in ${run.displayLocation}'
+          : '';
+      final effortPart = run.rpe != null ? ' · Effort: ${run.rpe}/10' : '';
 
-      final shareText = '🏃 ${run.displayTitle} with Blee!\n'
-          '📏 $distStr · ⏱ $timeStr · ⚡ $paceStr\n'
-          '🐝 The Running Community That Moves You. blee.app';
+      final shareText = '🏃 ${run.displayTitle}$locationPart with Blee!\n'
+          '📏 $distStr · ⏱ $timeStr · ⚡ $paceStr$effortPart\n'
+          '🐝 The Running Community That Moves You. blee.run';
 
       final xFile = XFile.fromData(
         imageBytes,
-        name: 'blee_${run.runId.substring(0, 8)}.png',
+        name: 'blee_$_safeRunIdPrefix.png',
         mimeType: 'image/png',
       );
 
@@ -191,10 +210,13 @@ class _StravaShareDialogState extends State<StravaShareDialog> {
       if (mounted) {
         Navigator.of(context).pop();
       }
-    } catch (e) {
+    } catch (e, st) {
+      AppCrashReporter.recordError(e, st, reason: 'strava_share_export');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Share failed: $e')),
+          const SnackBar(
+            content: Text('Unable to share graphic. Please try again.'),
+          ),
         );
       }
     } finally {
@@ -256,6 +278,7 @@ class _StravaShareDialogState extends State<StravaShareDialog> {
                   ),
                   IconButton(
                     icon: const Icon(Icons.close_rounded, color: AppColors.textSecondary, size: 22),
+                    tooltip: 'Close',
                     onPressed: () => Navigator.of(context).pop(),
                   ),
                 ],
@@ -477,13 +500,13 @@ class _StravaShareDialogState extends State<StravaShareDialog> {
           );
         }
         return Container(
-          color: const Color(0xFF1E232E),
+          color: AppColors.surfaceHeroStart,
           child: Center(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 const Icon(Icons.add_a_photo_outlined, color: AppColors.primary, size: 40),
-                const SizedBox(height: 8),
+                const SizedBox(height: AppSpacing.xs),
                 Text(
                   'Tap below to select photo',
                   style: AppTypography.caption.copyWith(color: AppColors.textSecondary),
@@ -507,7 +530,7 @@ class _StravaShareDialogState extends State<StravaShareDialog> {
             gradient: LinearGradient(
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
-              colors: [Color(0xFF1B202B), Color(0xFF0F1218)],
+              colors: [AppColors.surfaceHeroStart, AppColors.surfaceBackground],
             ),
           ),
         );
@@ -713,7 +736,7 @@ class _StravaShareDialogState extends State<StravaShareDialog> {
                   child: Container(
                     padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
                     decoration: BoxDecoration(
-                      color: const Color(0xFF0F131C).withValues(alpha: 0.88),
+                      color: AppColors.surfaceBackground.withValues(alpha: 0.88),
                       border: Border(
                         top: BorderSide(color: effectiveAccent.withValues(alpha: 0.6), width: 2),
                       ),
@@ -765,7 +788,7 @@ class _StravaShareDialogState extends State<StravaShareDialog> {
                 child: Container(
                   padding: const EdgeInsets.all(18),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF0F131C).withValues(alpha: 0.85),
+                    color: AppColors.surfaceBackground.withValues(alpha: 0.85),
                     borderRadius: BorderRadius.circular(AppSpacing.radiusLg),
                     border: Border.all(color: effectiveAccent.withValues(alpha: 0.45), width: 1.5),
                     boxShadow: [
@@ -903,6 +926,7 @@ class _StickerMetric extends StatelessWidget {
                   fontSize: fontSize,
                   fontWeight: FontWeight.w900,
                   letterSpacing: -0.5,
+                  fontFeatures: const [FontFeature.tabularFigures()],
                   shadows: const [
                     Shadow(color: Colors.black, blurRadius: 6, offset: Offset(0, 2)),
                   ],
@@ -961,29 +985,32 @@ class _FilterChipButton extends StatelessWidget {
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(AppSpacing.radiusSm),
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        decoration: BoxDecoration(
-          color: isSelected ? AppColors.primary.withValues(alpha: 0.15) : AppColors.surfaceElevated,
-          borderRadius: BorderRadius.circular(AppSpacing.radiusSm),
-          border: Border.all(
-            color: isSelected ? AppColors.primary : AppColors.surfaceBorder,
-          ),
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(icon, size: 16, color: isSelected ? AppColors.primary : AppColors.textSecondary),
-            const SizedBox(width: 6),
-            Text(
-              label,
-              style: TextStyle(
-                color: isSelected ? AppColors.primary : AppColors.textSecondary,
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
-              ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: AppSpacing.minTouchTarget),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
+          decoration: BoxDecoration(
+            color: isSelected ? AppColors.primary.withValues(alpha: 0.15) : AppColors.surfaceElevated,
+            borderRadius: BorderRadius.circular(AppSpacing.radiusSm),
+            border: Border.all(
+              color: isSelected ? AppColors.primary : AppColors.surfaceBorder,
             ),
-          ],
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 16, color: isSelected ? AppColors.primary : AppColors.textSecondary),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: TextStyle(
+                  color: isSelected ? AppColors.primary : AppColors.textSecondary,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -1006,14 +1033,21 @@ class _OverlayStyleTab extends StatelessWidget {
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(AppSpacing.radiusSm),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        child: Text(
-          title,
-          style: TextStyle(
-            color: isSelected ? AppColors.primary : AppColors.textTertiary,
-            fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
-            fontSize: 12,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(
+          minHeight: AppSpacing.minTouchTarget,
+          minWidth: AppSpacing.minTouchTarget,
+        ),
+        child: Container(
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
+          child: Text(
+            title,
+            style: TextStyle(
+              color: isSelected ? AppColors.primary : AppColors.textSecondary,
+              fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
+              fontSize: 12,
+            ),
           ),
         ),
       ),
