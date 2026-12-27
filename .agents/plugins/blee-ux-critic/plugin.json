@@ -1,0 +1,11 @@
+{
+  "name": "blee-ux-critic",
+  "displayName": "Blee 3-Lens UX Critic",
+  "version": "1.0.0",
+  "description": "Project-specific read-only 3-Lens UX Critic agent for the Blee running app (First-Timer, Impatient User, and Power User lenses).",
+  "suggestedPrompts": [
+    "Review the onboarding flow with blee-ux-critic",
+    "Critique the live run tracking screen with blee-ux-critic",
+    "Evaluate the post-run and Run Receipt flow with blee-ux-critic"
+  ]
+}

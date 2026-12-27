@@ -1,0 +1,11 @@
+{
+  "name": "blee-company",
+  "displayName": "Blee Running Company Team",
+  "version": "1.0.0",
+  "description": "Project-specific specialist agents for the Blee running app: telemetry, performance & battery, runner UX, chaos QA, community & receipts, offline sync, safety & privacy, AI coaching, and monetization.",
+  "suggestedPrompts": [
+    "Audit Blee's GPS tracking, GAP math, and battery efficiency with telemetry-agent and perf-battery-agent",
+    "Run a chaos and offline-sync stress check with qa-chaos-agent and sync-offline-agent",
+    "Review Blee's Run Receipt shareability, privacy masking, and Play Store readiness with community-agent and blee-safety-privacy-agent"
+  ]
+}
