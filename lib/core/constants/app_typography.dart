@@ -23,6 +23,34 @@ abstract final class AppTypography {
     fontFeatures: [FontFeature.tabularFigures()],
   );
 
+  // Live Tracking HUD Metrics (tabular figures prevent horizontal jitter)
+  static const TextStyle hudHeroDistance = TextStyle(
+    fontSize: 64,
+    fontWeight: FontWeight.w900,
+    letterSpacing: -2.0,
+    height: 1.0,
+    color: AppColors.textPrimary,
+    fontFeatures: [FontFeature.tabularFigures()],
+  );
+
+  static const TextStyle hudMapStat = TextStyle(
+    fontSize: 22,
+    fontWeight: FontWeight.w800,
+    letterSpacing: -0.5,
+    height: 1.1,
+    color: AppColors.textPrimary,
+    fontFeatures: [FontFeature.tabularFigures()],
+  );
+
+  static const TextStyle hudSubMetric = TextStyle(
+    fontSize: 16,
+    fontWeight: FontWeight.w700,
+    letterSpacing: -0.2,
+    height: 1.2,
+    color: AppColors.textPrimary,
+    fontFeatures: [FontFeature.tabularFigures()],
+  );
+
   // Headlines & Titles
   static const TextStyle titleLarge = TextStyle(
     fontSize: 24,
@@ -73,7 +101,7 @@ abstract final class AppTypography {
   );
 
   static const TextStyle badge = TextStyle(
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: FontWeight.w700,
     letterSpacing: 0.8,
     color: AppColors.onPrimary,

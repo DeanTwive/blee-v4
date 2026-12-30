@@ -14,20 +14,20 @@ class StepTier extends ConsumerWidget {
     (
       id: 'pacer',
       label: 'PACER',
-      description: 'I run to feel good and enjoy movement.',
+      description: 'I run to feel good, move at my own pace, and enjoy the journey.',
       color: AppColors.electricCobaltText,
     ),
     (
       id: 'strider',
       label: 'STRIDER',
-      description: 'I run to build consistency and reach new goals.',
+      description: 'I run to build steady weekly consistency and reach new milestones.',
       color: AppColors.primary,
     ),
     (
       id: 'elite',
       label: 'ELITE',
-      description: 'I run to train hard, race, and push my limits.',
-      color: AppColors.safetyOrange,
+      description: 'I run to train with structure, race hard, and test my limits.',
+      color: AppColors.safetyOrangeText,
     ),
   ];
 
@@ -51,7 +51,7 @@ class StepTier extends ConsumerWidget {
           ),
           const SizedBox(height: AppSpacing.xs),
           Text(
-            'Zero pace requirements. Switch anytime — this is just who you are today.',
+            'Zero pace requirements. Switch anytime — this is simply how you feel today.',
             style: AppTypography.bodyMedium,
           ),
           const SizedBox(height: AppSpacing.xl),
@@ -59,7 +59,6 @@ class StepTier extends ConsumerWidget {
             (tier) => Padding(
               padding: const EdgeInsets.only(bottom: AppSpacing.md),
               child: _TierCard(
-                id: tier.id,
                 label: tier.label,
                 description: tier.description,
                 accentColor: tier.color,
@@ -77,7 +76,6 @@ class StepTier extends ConsumerWidget {
 }
 
 class _TierCard extends StatelessWidget {
-  final String id;
   final String label;
   final String description;
   final Color accentColor;
@@ -85,7 +83,6 @@ class _TierCard extends StatelessWidget {
   final VoidCallback onTap;
 
   const _TierCard({
-    required this.id,
     required this.label,
     required this.description,
     required this.accentColor,
@@ -103,7 +100,7 @@ class _TierCard extends StatelessWidget {
         padding: AppSpacing.paddingLg,
         decoration: BoxDecoration(
           color: isSelected
-              ? accentColor.withValues(alpha: 0.12)
+              ? accentColor.withValues(alpha: 0.14)
               : AppColors.surfaceBase,
           borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
           border: Border.all(
@@ -134,7 +131,14 @@ class _TierCard extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: AppSpacing.xs),
-                  Text(description, style: AppTypography.bodyMedium),
+                  Text(
+                    description,
+                    style: AppTypography.bodyMedium.copyWith(
+                      color: isSelected
+                          ? AppColors.textPrimary
+                          : AppColors.textSecondary,
+                    ),
+                  ),
                 ],
               ),
             ),

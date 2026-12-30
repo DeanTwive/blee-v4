@@ -16,6 +16,8 @@ abstract interface class IAuthRepository {
     String? displayName,
   });
   Future<UserEntity> signInAnonymously();
+  Future<void> sendPasswordResetEmail(String email);
+  Future<void> deleteAccount({String? currentPassword});
   Future<void> signOut();
 }
 
@@ -163,6 +165,74 @@ class FirebaseAuthRepository implements IAuthRepository {
   }
 
   @override
+  Future<void> sendPasswordResetEmail(String email) async {
+    final auth = _auth;
+    if (auth == null) {
+      throw const AuthFailureException('Authentication service is unavailable.');
+    }
+    final trimmed = email.trim();
+    if (trimmed.isEmpty) {
+      throw const AuthFailureException('Please enter a valid email address.');
+    }
+    try {
+      await auth.sendPasswordResetEmail(email: trimmed);
+    } on fb.FirebaseAuthException catch (e) {
+      throw AuthFailureException(_mapFirebaseError(e.code));
+    } on AuthFailureException {
+      rethrow;
+    } catch (e, st) {
+      AppCrashReporter.recordError(
+        e,
+        st,
+        reason: 'sendPasswordResetEmail',
+      );
+      throw const AuthFailureException(
+        'Unable to send password reset email. Please try again.',
+      );
+    }
+  }
+
+  @override
+  Future<void> deleteAccount({String? currentPassword}) async {
+    final auth = _auth;
+    if (auth == null) {
+      throw const AuthFailureException('Authentication service is unavailable.');
+    }
+    final user = auth.currentUser;
+    if (user == null) {
+      throw const AuthFailureException('No active user session found.');
+    }
+
+    try {
+      if (!user.isAnonymous &&
+          currentPassword != null &&
+          currentPassword.isNotEmpty &&
+          user.email != null &&
+          user.email!.isNotEmpty) {
+        final credential = fb.EmailAuthProvider.credential(
+          email: user.email!,
+          password: currentPassword,
+        );
+        await user.reauthenticateWithCredential(credential);
+      }
+      await user.delete();
+    } on fb.FirebaseAuthException catch (e) {
+      throw AuthFailureException(_mapFirebaseError(e.code));
+    } on AuthFailureException {
+      rethrow;
+    } catch (e, st) {
+      AppCrashReporter.recordError(
+        e,
+        st,
+        reason: 'deleteAccount',
+      );
+      throw const AuthFailureException(
+        'Unable to delete account right now. Please try again.',
+      );
+    }
+  }
+
+  @override
   Future<void> signOut() async {
     try {
       await _auth?.signOut();
@@ -195,6 +265,8 @@ class FirebaseAuthRepository implements IAuthRepository {
       'invalid-email' => 'Please enter a valid email address.',
       'weak-password' =>
         'Password is too weak. Please use at least 8 characters.',
+      'requires-recent-login' =>
+        'For security, please enter your current password or sign in again before deleting your account.',
       'network-request-failed' =>
         'Network error. Please check your connection.',
       'too-many-requests' =>

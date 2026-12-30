@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:ui';
 import 'package:flutter/foundation.dart';
+import '../../../core/services/privacy_zone_service.dart';
 import '../../tracking/domain/run_summary_entity.dart';
 
 /// Normalized 2D vector coordinates for drawing route silhouettes on canvas.
@@ -24,20 +25,22 @@ class NormalizedRoute {
 /// Service for generating run receipt vector assets and measuring export performance.
 class ReceiptGeneratorService {
   /// Normalizes geographic breadcrumbs into 2D canvas coordinates fitting [width] x [height].
-  /// Preserves the real-world aspect ratio of the runner's path, filters non-finite
-  /// coordinates, and trims the first & last 10% of points on routes with >= 10 points
-  /// for start/end privacy fuzzing.
+  /// Preserves the real-world aspect ratio of the runner's path, filters rejected/non-finite
+  /// coordinates, and masks [privacyTrimMeters] from both route ends using
+  /// [PrivacyZoneService.maskRoute] so home/work doorsteps are never exposed on receipts.
   static NormalizedRoute normalizeRoute(
     List<BreadcrumbPoint> breadcrumbs, {
     double width = 300.0,
     double height = 160.0,
     double padding = 20.0,
+    double privacyTrimMeters = 200.0,
   }) {
-    final finitePoints = breadcrumbs
-        .where((p) => p.latitude.isFinite && p.longitude.isFinite)
-        .toList();
+    final routePoints = PrivacyZoneService.maskRoute(
+      breadcrumbs,
+      trimMeters: privacyTrimMeters,
+    );
 
-    if (finitePoints.isEmpty) {
+    if (routePoints.isEmpty) {
       return NormalizedRoute(
         points: const [],
         bounds: Rect.fromLTWH(0, 0, width, height),
@@ -46,7 +49,7 @@ class ReceiptGeneratorService {
       );
     }
 
-    if (finitePoints.length == 1) {
+    if (routePoints.length == 1) {
       final center = Offset(width / 2, height / 2);
       return NormalizedRoute(
         points: [center],
@@ -54,23 +57,6 @@ class ReceiptGeneratorService {
         width: width,
         height: height,
       );
-    }
-
-    // Privacy fuzzing: trim first & last 10% of points on routes with >= 10 points
-    // so home start/end locations are not exposed on shared receipts.
-    final List<BreadcrumbPoint> routePoints;
-    if (finitePoints.length >= 10) {
-      final trimCount = (finitePoints.length * 0.1).floor();
-      if (trimCount > 0 && finitePoints.length - (trimCount * 2) >= 2) {
-        routePoints = finitePoints.sublist(
-          trimCount,
-          finitePoints.length - trimCount,
-        );
-      } else {
-        routePoints = finitePoints;
-      }
-    } else {
-      routePoints = finitePoints;
     }
 
     double minLat = routePoints.first.latitude;
@@ -134,6 +120,7 @@ class ReceiptGeneratorService {
     double width = 300.0,
     double height = 160.0,
     double padding = 20.0,
+    double privacyTrimMeters = 200.0,
   }) async {
     if (breadcrumbs.length < 50) {
       return normalizeRoute(
@@ -141,6 +128,7 @@ class ReceiptGeneratorService {
         width: width,
         height: height,
         padding: padding,
+        privacyTrimMeters: privacyTrimMeters,
       );
     }
 
@@ -149,6 +137,7 @@ class ReceiptGeneratorService {
       'width': width,
       'height': height,
       'padding': padding,
+      'privacyTrimMeters': privacyTrimMeters,
     });
   }
 
@@ -157,6 +146,13 @@ class ReceiptGeneratorService {
     final width = params['width'] as double;
     final height = params['height'] as double;
     final padding = params['padding'] as double;
-    return normalizeRoute(points, width: width, height: height, padding: padding);
+    final privacyTrimMeters = params['privacyTrimMeters'] as double;
+    return normalizeRoute(
+      points,
+      width: width,
+      height: height,
+      padding: padding,
+      privacyTrimMeters: privacyTrimMeters,
+    );
   }
 }

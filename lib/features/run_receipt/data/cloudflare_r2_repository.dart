@@ -1,23 +1,20 @@
 import 'package:flutter/foundation.dart';
-import '../../../core/utils/crash_reporter.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../../core/utils/crash_reporter.dart';
 
 abstract class ICloudflareR2Repository {
   Future<String?> uploadReceiptImage({
     required String userId,
     required String runId,
     required Uint8List imageBytes,
+    bool isAnonymous = false,
   });
 }
 
 class CloudflareR2Repository implements ICloudflareR2Repository {
   SupabaseClient? _supabase;
   static const String _bucket = 'blee-run-receipts';
-  static const String _publicCdnBase = String.fromEnvironment(
-    'R2_PUBLIC_CDN_BASE',
-    defaultValue: 'https://receipts.blee.run',
-  );
 
   CloudflareR2Repository({SupabaseClient? supabase}) : _supabase = supabase;
 
@@ -38,20 +35,52 @@ class CloudflareR2Repository implements ICloudflareR2Repository {
     }
   }
 
+  bool _isValidOwnerId(String userId, {required bool isAnonymous}) {
+    if (isAnonymous) return false;
+    final trimmed = userId.trim();
+    return trimmed.isNotEmpty &&
+        trimmed != 'anonymous' &&
+        trimmed != 'guest';
+  }
+
+  String _sanitizeSegment(String value) {
+    return value.trim().replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+  }
+
   @override
   Future<String?> uploadReceiptImage({
     required String userId,
     required String runId,
     required Uint8List imageBytes,
+    bool isAnonymous = false,
   }) async {
-    final client = _client;
-    if (client == null) {
-      debugPrint('[CloudflareR2Repository] Supabase not initialized, skipping receipt upload');
+    if (!_isValidOwnerId(userId, isAnonymous: isAnonymous) ||
+        runId.trim().isEmpty ||
+        imageBytes.isEmpty) {
+      if (kDebugMode) {
+        debugPrint(
+          '[CloudflareR2Repository] Rejected receipt upload for unauthenticated/anonymous user or empty payload.',
+        );
+      }
       return null;
     }
-    final path = '$userId/$runId.png';
+
+    final client = _client;
+    if (client == null) {
+      if (kDebugMode) {
+        debugPrint(
+          '[CloudflareR2Repository] Supabase not initialized, skipping receipt upload',
+        );
+      }
+      return null;
+    }
+
+    final safeUserId = _sanitizeSegment(userId);
+    final safeRunId = _sanitizeSegment(runId);
+    final path = '$safeUserId/$safeRunId.png';
+
     try {
-      // Upload to Supabase Storage (backed by S3/R2-compatible storage)
+      // Upload to Supabase Storage (backed by S3/R2-compatible object storage)
       await client.storage.from(_bucket).uploadBinary(
             path,
             imageBytes,
@@ -61,25 +90,7 @@ class CloudflareR2Repository implements ICloudflareR2Repository {
             ),
           );
 
-      final cdnUrl = '$_publicCdnBase/$path';
-
-      // Persist the receipt URL to Supabase runs table scoped to the owner
-      try {
-        await client
-            .from('runs')
-            .update({'run_receipt_url': cdnUrl})
-            .eq('id', runId)
-            .eq('user_id', userId);
-      } catch (e, st) {
-        // Run record might still be syncing, log breadcrumb and continue
-        AppCrashReporter.recordError(
-          e,
-          st,
-          reason: 'update_run_receipt_url_non_blocking',
-        );
-      }
-
-      return cdnUrl;
+      return client.storage.from(_bucket).getPublicUrl(path);
     } catch (e, st) {
       AppCrashReporter.recordError(
         e,

@@ -16,6 +16,9 @@ abstract final class GeoMath {
     if (!lat1.isFinite || !lng1.isFinite || !lat2.isFinite || !lng2.isFinite) {
       return 0.0;
     }
+    if (lat1 == lat2 && lng1 == lng2) {
+      return 0.0;
+    }
     final dLat = _toRad(lat2 - lat1);
     final dLng = _toRad(lng2 - lng1);
     final a = math.sin(dLat / 2) * math.sin(dLat / 2) +
@@ -29,7 +32,8 @@ abstract final class GeoMath {
   }
 
   /// Converts a duration in seconds to a formatted pace string "M:SS".
-  /// Returns "--:--" for zero or invalid inputs.
+  /// Returns "--:--" for zero, non-finite, or out-of-range inputs (>= 30:00/km).
+  /// Rounds total seconds before splitting minutes and seconds to prevent "4:60".
   static String formatPace(double paceSecondsPerKm) {
     if (!paceSecondsPerKm.isFinite ||
         paceSecondsPerKm <= 0 ||
@@ -37,6 +41,9 @@ abstract final class GeoMath {
       return '--:--';
     }
     final totalSec = paceSecondsPerKm.round();
+    if (totalSec <= 0 || totalSec >= 1800) {
+      return '--:--';
+    }
     final minutes = totalSec ~/ 60;
     final seconds = totalSec % 60;
     return '$minutes:${seconds.toString().padLeft(2, '0')}';
@@ -54,9 +61,13 @@ abstract final class GeoMath {
     return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
   }
 
-  /// Resolves an accurate human-readable location description based on GPS coordinates.
-  /// Never hardcodes a fixed location.
+  /// Resolves an approximate human-readable region description from GPS coordinates.
+  /// Never exposes raw latitude/longitude on public receipts; falls back to 'Outdoor Run'.
   static String resolveApproximateLocation(double lat, double lng) {
+    if (!lat.isFinite || !lng.isFinite) {
+      return 'Outdoor Run';
+    }
+
     // Taiwan (21.5°N - 25.5°N, 119.5°E - 122.5°E)
     if (lat >= 21.5 && lat <= 25.5 && lng >= 119.5 && lng <= 122.5) {
       if (lat >= 25.04 && lat <= 25.12 && lng >= 121.32 && lng <= 121.42) {
@@ -135,9 +146,7 @@ abstract final class GeoMath {
       return 'Tokyo, Japan';
     }
 
-    final latDir = lat >= 0 ? 'N' : 'S';
-    final lngDir = lng >= 0 ? 'E' : 'W';
-    return '${lat.abs().toStringAsFixed(2)}°$latDir, ${lng.abs().toStringAsFixed(2)}°$lngDir';
+    return 'Outdoor Run';
   }
 
   /// Validates that a coordinate pair is finite, within legal GPS bounds,
@@ -148,58 +157,115 @@ abstract final class GeoMath {
     return lat >= -90.0 && lat <= 90.0 && lng >= -180.0 && lng <= 180.0;
   }
 
-  /// Ramer-Douglas-Peucker polyline simplification.
-  /// Reduces point count while preserving route fidelity.
-  /// [epsilon] ≈ 0.00005 degrees (~5 meters).
+  /// Computes point-to-segment distance in meters using a local equirectangular
+  /// projection centered on the segment midpoint latitude (`cos(midLatRad) * 111320.0`).
+  ///
+  /// Projection parameter `t` is clamped to `[0.0, 1.0]` so out-and-back and
+  /// closed-loop routes measure distance to the finite segment rather than an
+  /// infinite line.
+  static double pointToSegmentDistanceMeters({
+    required double pointLat,
+    required double pointLng,
+    required double segStartLat,
+    required double segStartLng,
+    required double segEndLat,
+    required double segEndLng,
+  }) {
+    if (!pointLat.isFinite ||
+        !pointLng.isFinite ||
+        !segStartLat.isFinite ||
+        !segStartLng.isFinite ||
+        !segEndLat.isFinite ||
+        !segEndLng.isFinite) {
+      return 0.0;
+    }
+
+    const double metersPerDegLat = 111320.0;
+    final double midLatRad = _toRad((segStartLat + segEndLat) * 0.5);
+    final double metersPerDegLon = math.cos(midLatRad) * metersPerDegLat;
+
+    // Local Cartesian coordinates relative to segment start
+    final double px = (pointLng - segStartLng) * metersPerDegLon;
+    final double py = (pointLat - segStartLat) * metersPerDegLat;
+    final double bx = (segEndLng - segStartLng) * metersPerDegLon;
+    final double by = (segEndLat - segStartLat) * metersPerDegLat;
+
+    final double segLenSq = (bx * bx) + (by * by);
+    if (segLenSq <= 0.0) {
+      return math.sqrt((px * px) + (py * py));
+    }
+
+    final double t = (((px * bx) + (py * by)) / segLenSq).clamp(0.0, 1.0);
+    final double dx = px - (t * bx);
+    final double dy = py - (t * by);
+    return math.sqrt((dx * dx) + (dy * dy));
+  }
+
+  /// Canonical iterative Ramer-Douglas-Peucker (RDP) polyline simplification.
+  ///
+  /// Projects `(lon, lat)` into local equirectangular meters using
+  /// `cos(midLatRad) * 111320.0` and `111320.0`, evaluates **point-to-segment**
+  /// distance with clamped projection `t in [0.0, 1.0]`, and uses an iterative
+  /// index-range stack (no recursive `sublist()` allocations).
+  ///
+  /// [epsilon] is in degrees (~0.00005 deg ≈ 5.57m) for backward compatibility.
+  /// Pass [epsilonMeters] to specify the simplification tolerance directly in meters.
   static List<({double lat, double lng})> simplifyPolyline(
     List<({double lat, double lng})> points, {
     double epsilon = 0.00005,
+    double? epsilonMeters,
   }) {
-    if (points.length <= 2) return points;
-    return _rdp(points, epsilon);
-  }
+    if (points.length <= 2) return List.of(points);
 
-  static List<({double lat, double lng})> _rdp(
-    List<({double lat, double lng})> points,
-    double epsilon,
-  ) {
-    if (points.length <= 2) return points;
+    final double thresholdMeters = (epsilonMeters != null &&
+            epsilonMeters.isFinite &&
+            epsilonMeters >= 0.0)
+        ? epsilonMeters
+        : (epsilon.isFinite && epsilon >= 0.0 ? epsilon * 111320.0 : 5.566);
 
-    double maxDist = 0;
-    int maxIndex = 0;
-    final end = points.length - 1;
+    final int n = points.length;
+    final List<bool> keep = List<bool>.filled(n, false);
+    keep[0] = true;
+    keep[n - 1] = true;
 
-    for (int i = 1; i < end; i++) {
-      final d = _perpendicularDistance(points[i], points[0], points[end]);
-      if (d > maxDist) {
-        maxDist = d;
-        maxIndex = i;
+    final List<(int, int)> stack = <(int, int)>[(0, n - 1)];
+
+    while (stack.isNotEmpty) {
+      final (int startIdx, int endIdx) = stack.removeLast();
+      if (endIdx - startIdx <= 1) continue;
+
+      double maxDist = -1.0;
+      int maxIdx = startIdx;
+      final ({double lat, double lng}) startPt = points[startIdx];
+      final ({double lat, double lng}) endPt = points[endIdx];
+
+      for (int i = startIdx + 1; i < endIdx; i++) {
+        final double d = pointToSegmentDistanceMeters(
+          pointLat: points[i].lat,
+          pointLng: points[i].lng,
+          segStartLat: startPt.lat,
+          segStartLng: startPt.lng,
+          segEndLat: endPt.lat,
+          segEndLng: endPt.lng,
+        );
+        if (d > maxDist) {
+          maxDist = d;
+          maxIdx = i;
+        }
+      }
+
+      if (maxDist > thresholdMeters) {
+        keep[maxIdx] = true;
+        stack.add((startIdx, maxIdx));
+        stack.add((maxIdx, endIdx));
       }
     }
 
-    if (maxDist > epsilon) {
-      final left = _rdp(points.sublist(0, maxIndex + 1), epsilon);
-      final right = _rdp(points.sublist(maxIndex), epsilon);
-      return [...left.sublist(0, left.length - 1), ...right];
+    final List<({double lat, double lng})> simplified = <({double lat, double lng})>[];
+    for (int i = 0; i < n; i++) {
+      if (keep[i]) simplified.add(points[i]);
     }
-
-    return [points.first, points.last];
-  }
-
-  static double _perpendicularDistance(
-    ({double lat, double lng}) point,
-    ({double lat, double lng}) start,
-    ({double lat, double lng}) end,
-  ) {
-    final dx = end.lng - start.lng;
-    final dy = end.lat - start.lat;
-    final magnitude = math.sqrt(dx * dx + dy * dy);
-    if (magnitude == 0) {
-      return math.sqrt(
-        math.pow(point.lng - start.lng, 2) + math.pow(point.lat - start.lat, 2),
-      );
-    }
-    return ((dy * point.lng - dx * point.lat + end.lng * start.lat - end.lat * start.lng) / magnitude).abs();
+    return simplified;
   }
 
   static double _toRad(double degrees) => degrees * math.pi / 180.0;

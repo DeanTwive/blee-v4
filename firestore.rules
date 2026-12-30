@@ -19,12 +19,12 @@ rules_version = '2';
 // Fields:
 //   - runId: string (required, 1..128 chars, == document ID, immutable) - Unique run identifier
 //   - userId: string (required, 1..128 chars, == request.auth.uid, immutable) - Owner Firebase Auth UID
-//   - startedAt: int (required, 0..4102444800000) - Run start timestamp in epoch milliseconds
-//   - endedAt: int (required, >= startedAt, <= 4102444800000) - Run end timestamp in epoch milliseconds
-//   - distanceMeters: number (required, 0..1000000) - Total distance covered in meters
-//   - durationSeconds: int (required, 0..604800) - Total elapsed duration in seconds
-//   - movingSeconds: int (required, 0..604800) - Total moving duration in seconds
-//   - avgPaceSecondsPerKm: number (required, 0..1000000) - Average pace in seconds per km
+//   - startedAt: int (required, 0..4102444800000, immutable) - Run start timestamp in epoch milliseconds
+//   - endedAt: int (required, >= startedAt, <= 4102444800000, immutable) - Run end timestamp in epoch milliseconds
+//   - distanceMeters: number (required, 0..1000000, immutable) - Total distance covered in meters
+//   - durationSeconds: int (required, 0..604800, immutable) - Total elapsed duration in seconds
+//   - movingSeconds: int (required, 0..604800, immutable) - Total moving duration in seconds
+//   - avgPaceSecondsPerKm: number (required, 0..1000000, immutable) - Average pace in seconds per km
 //   - peakKmPaceSecondsPerKm: number | null (optional/nullable, 0..1000000) - Fastest split pace
 //   - peakKmIndex: int | null (optional/nullable, 0..1000) - 1-based index of fastest kilometer
 //   - elevationGainMeters: number (required, 0..100000) - Cumulative elevation gain in meters
@@ -33,9 +33,10 @@ rules_version = '2';
 //   - avgCadenceSpm: number (required, 0..500) - Average cadence in steps per minute
 //   - avgStepLengthMeters: number (required, 0..100) - Average stride/step length in meters
 //   - estimatedCalories: number (required, 0..100000) - Estimated calories burned (kcal)
-//   - splits: list<map> (required, max 200 items) - Per-kilometer split records
+//   - splits: list<map> (required, max 200 items, immutable) - Per-kilometer split records
 //   - rpe: int | null (optional/nullable, 1..10) - Rate of Perceived Exertion
-//   - breadcrumbs: list<map> (required, max 2000 items) - Decimated GPS route telemetry points
+//   - bodyFeel: string | null (optional/nullable, enum: 'good' | 'sore' | 'pain') - Post-run physiological Body Check status
+//   - breadcrumbs: list<map> (required, max 2000 items, immutable; each point run_id == runId, epoch_id 0..4102444800) - Decimated GPS route telemetry points
 //   - title: string | null (optional/nullable, 0..120 chars) - Custom activity title
 //   - imagePath: string | null (optional/nullable, 0..1024 chars) - Local/remote cover photo reference
 //   - updatedAt: timestamp (required, == request.time) - Server timestamp set via FieldValue.serverTimestamp()
@@ -57,11 +58,6 @@ service cloud.firestore {
     function isAuthenticated() {
       return request.auth != null
         && request.auth.token.firebase.sign_in_provider != 'anonymous';
-    }
-
-    // Check if the authenticated user matches the specified userId.
-    function isOwner(userId) {
-      return isAuthenticated() && request.auth.uid == userId;
     }
 
     // Check if the authenticated user owns the existing document via `userId`.
@@ -136,12 +132,19 @@ service cloud.firestore {
         || isNumberInRange(data[field], minVal, maxVal);
     }
 
+    // Validate optional or nullable string enum field against an allowed value list.
+    function isNullableEnum(data, field, allowedValues) {
+      return !(field in data)
+        || data[field] == null
+        || (data[field] is string && data[field] in allowedValues);
+    }
+
     // ===============================================================
     // Domain Validators (Used in BOTH create and update rules)
     // ===============================================================
 
     // Validate structure and bounds of a serialized BreadcrumbPoint map.
-    function isValidBreadcrumbPoint(pt) {
+    function isValidBreadcrumbPoint(pt, runId) {
       return pt is map
         && pt.keys().hasOnly([
           'run_id',
@@ -167,8 +170,10 @@ service cloud.firestore {
           'timestamp',
           'is_rejected'
         ])
-        && pt.run_id is string && pt.run_id.size() <= 128
-        && isIntInRange(pt.epoch_id, 0, 1000000)
+        && pt.run_id is string
+        && pt.run_id.size() >= 1 && pt.run_id.size() <= 128
+        && pt.run_id == runId
+        && isIntInRange(pt.epoch_id, 0, 4102444800)
         && isNumberInRange(pt.latitude, -90, 90)
         && isNumberInRange(pt.longitude, -180, 180)
         && isNullableNumberInRange(pt, 'altitude', -1000, 20000)
@@ -228,6 +233,7 @@ service cloud.firestore {
           'estimatedCalories',
           'splits',
           'rpe',
+          'bodyFeel',
           'breadcrumbs',
           'title',
           'imagePath',
@@ -281,6 +287,7 @@ service cloud.firestore {
         && isNumberInRange(data.estimatedCalories, 0, 100000)
         // Optional user annotations with strict size/range limits
         && isNullableIntInRange(data, 'rpe', 1, 10)
+        && isNullableEnum(data, 'bodyFeel', ['good', 'sore', 'pain'])
         && isNullableString(data, 'title', 0, 120)
         && isNullableString(data, 'imagePath', 0, 1024)
         // Client source tag
@@ -293,8 +300,8 @@ service cloud.firestore {
                 && isValidRunSplit(data.splits[data.splits.size() - 1])))
         && isValidList(data.breadcrumbs, 2000)
         && (data.breadcrumbs.size() == 0
-            || (isValidBreadcrumbPoint(data.breadcrumbs[0])
-                && isValidBreadcrumbPoint(data.breadcrumbs[data.breadcrumbs.size() - 1])));
+            || (isValidBreadcrumbPoint(data.breadcrumbs[0], runId)
+                && isValidBreadcrumbPoint(data.breadcrumbs[data.breadcrumbs.size() - 1], runId)));
     }
 
     // ===============================================================
@@ -311,11 +318,24 @@ service cloud.firestore {
         && uidUnchanged()
         && isValidRun(request.resource.data, runId);
 
-      // Owner-only update with immutable identity fields (`userId`, `runId`) and full
-      // schema re-validation (supports `set(..., SetOptions(merge: true))`).
+      // Owner-only update with immutable identity and recorded telemetry fields,
+      // plus full schema re-validation. Supports idempotent `set(..., SetOptions(merge: true))`
+      // updates that re-send identical telemetry alongside post-run edits (`title`, `rpe`,
+      // `bodyFeel`, `imagePath`, `updatedAt`, etc.).
       allow update: if isDocOwner()
         && uidNotModified()
-        && areImmutableFieldsUnchanged(['userId', 'runId'])
+        && areImmutableFieldsUnchanged([
+          'userId',
+          'runId',
+          'startedAt',
+          'endedAt',
+          'distanceMeters',
+          'durationSeconds',
+          'movingSeconds',
+          'avgPaceSecondsPerKm',
+          'splits',
+          'breadcrumbs'
+        ])
         && isValidRun(request.resource.data, runId);
 
       // Owner-only delete.

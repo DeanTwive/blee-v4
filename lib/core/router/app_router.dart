@@ -7,15 +7,17 @@ import '../constants/app_typography.dart';
 import '../../features/auth/presentation/auth_providers.dart';
 import '../../features/auth/presentation/login_screen.dart';
 import '../../features/home/presentation/home_screen.dart';
+import '../../features/onboarding/presentation/onboarding_notifier.dart';
 import '../../features/onboarding/presentation/onboarding_screen.dart';
-import '../../features/tracking/presentation/tracking_screen.dart';
-import '../../features/tracking/presentation/post_run_screen.dart';
-import '../../features/tracking/presentation/activity_detail_screen.dart';
-import '../../features/tracking/domain/run_summary_entity.dart';
 import '../../features/tracking/domain/run_history_provider.dart';
+import '../../features/tracking/domain/run_summary_entity.dart';
+import '../../features/tracking/presentation/activity_detail_screen.dart';
+import '../../features/tracking/presentation/post_run_screen.dart';
+import '../../features/tracking/presentation/tracking_screen.dart';
 
 // Route name constants — prevents magic strings
 abstract final class Routes {
+  static const splash = '/splash';
   static const login = '/login';
   static const home = '/home';
   static const onboarding = '/onboarding';
@@ -29,64 +31,91 @@ final appRouterProvider = Provider<GoRouter>((ref) {
   final authNotifier = _RouterNotifier(ref);
 
   final router = GoRouter(
-    initialLocation: Routes.login,
+    initialLocation: Routes.splash,
     refreshListenable: authNotifier,
     redirect: (context, state) {
       final authAsync = ref.read(authStateProvider);
       final profileAsync = ref.read(currentProfileProvider);
       final loc = state.matchedLocation;
-      final isOnLoginPage = loc == Routes.login;
+      final isOnSplash = loc == Routes.splash;
+      final isOnLogin = loc == Routes.login;
+      final isInActiveRunFlow =
+          loc == Routes.tracking || loc == Routes.postRun;
 
-      // While auth is loading, stay on login without leaking protected screens
+      // 1. While auth is resolving on cold start, show splash (never flash LoginScreen)
       if (authAsync.isLoading) {
-        return isOnLoginPage ? null : Routes.login;
+        return isOnSplash ? null : Routes.splash;
       }
 
       final user = authAsync.value;
       final isLoggedIn = user != null;
 
-      // Not logged in → always to login
+      // 2. Not logged in → always to login
       if (!isLoggedIn) {
-        return isOnLoginPage ? null : Routes.login;
+        return isOnLogin ? null : Routes.login;
       }
 
-      // Logged in + profile still loading while on login → wait before redirecting
-      if (profileAsync.isLoading && isOnLoginPage) {
+      // 3. Never redirect away from an active run or post-run screen on late profile updates
+      if (isInActiveRunFlow) {
+        if (loc == Routes.postRun && state.extra == null) {
+          final history = ref.read(runHistoryNotifierProvider);
+          if (history.runs.isEmpty) {
+            return Routes.home;
+          }
+        }
+        return null;
+      }
+
+      // 4. Guest runners enter /home smoothly without mandatory 7-step onboarding
+      if (user.isAnonymous) {
+        if (isOnSplash || isOnLogin) {
+          return Routes.home;
+        }
+        return null;
+      }
+
+      // 5. Logged-in non-guest user while profile is still loading on splash/login
+      //    → stay on splash so new users never bounce through /home!
+      if (profileAsync.isLoading) {
+        if (isOnSplash || isOnLogin) {
+          return isOnSplash ? null : Routes.splash;
+        }
         return null;
       }
 
       final profile = profileAsync.value;
 
-      // Enforce onboarding globally for incomplete profiles
+      // 6. Enforce onboarding globally for incomplete non-guest profiles
       if (profile != null &&
           !profile.onboardingComplete &&
           loc != Routes.onboarding) {
         return Routes.onboarding;
       }
 
-      // Completed onboarding → move off login or onboarding to home
+      // 7. Completed onboarding → move off splash/login/onboarding to home (or tracking)
       if (profile != null &&
           profile.onboardingComplete &&
-          (isOnLoginPage || loc == Routes.onboarding)) {
-        return Routes.home;
-      }
-
-      // Logged in, profile resolved as null (e.g. offline / Supabase uninitialized)
-      if (isOnLoginPage && !profileAsync.isLoading) {
-        return Routes.home;
-      }
-
-      // Safe guards for web reload / direct navigation to post-run
-      if (loc == Routes.postRun && state.extra == null) {
-        final history = ref.read(runHistoryNotifierProvider);
-        if (history.runs.isEmpty) {
-          return Routes.home;
+          (isOnSplash || isOnLogin || loc == Routes.onboarding)) {
+        if (loc == Routes.onboarding &&
+            ref.read(onboardingNotifierProvider).launchRunAfterComplete) {
+          return Routes.tracking;
         }
+        return Routes.home;
+      }
+
+      // 8. Logged in, profile resolved as null (offline first-time / Supabase unconfigured)
+      if (isOnSplash || isOnLogin) {
+        return Routes.home;
       }
 
       return null;
     },
     routes: [
+      GoRoute(
+        path: Routes.splash,
+        name: 'splash',
+        builder: (context, state) => const _SplashScreen(),
+      ),
       GoRoute(
         path: Routes.login,
         name: 'login',
@@ -129,34 +158,25 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         path: Routes.activityDetail,
         name: 'activityDetail',
         builder: (context, state) {
-          RunSummaryEntity? run;
-          String runnerName =
-              ref.read(currentProfileProvider).value?.displayName ?? 'Runner';
+          RunSummaryEntity? extraRun;
+          String? extraRunnerName;
 
           if (state.extra is Map<String, dynamic>) {
             final extra = state.extra as Map<String, dynamic>;
             if (extra['run'] is RunSummaryEntity) {
-              run = extra['run'] as RunSummaryEntity;
+              extraRun = extra['run'] as RunSummaryEntity;
             }
             if (extra['runnerName'] is String) {
-              runnerName = extra['runnerName'] as String;
+              extraRunnerName = extra['runnerName'] as String;
             }
           } else if (state.extra is RunSummaryEntity) {
-            run = state.extra as RunSummaryEntity;
-          } else {
-            final runId = state.uri.queryParameters['id'];
-            if (runId != null && runId.isNotEmpty) {
-              final history = ref.read(runHistoryNotifierProvider);
-              run = history.runs.where((r) => r.runId == runId).firstOrNull;
-            }
+            extraRun = state.extra as RunSummaryEntity;
           }
 
-          if (run == null) {
-            return const _RunNotFoundPage();
-          }
-          return ActivityDetailScreen(
-            run: run,
-            runnerName: runnerName,
+          return _ActivityDetailLoader(
+            initialRun: extraRun,
+            initialRunnerName: extraRunnerName,
+            runId: state.uri.queryParameters['id'],
           );
         },
       ),
@@ -177,6 +197,154 @@ class _RouterNotifier extends ChangeNotifier {
   _RouterNotifier(Ref ref) {
     ref.listen(authStateProvider, (previous, next) => notifyListeners());
     ref.listen(currentProfileProvider, (previous, next) => notifyListeners());
+  }
+}
+
+class _SplashScreen extends StatelessWidget {
+  const _SplashScreen();
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: AppColors.surfaceBackground,
+      body: SafeArea(
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppSpacing.lg,
+                  vertical: AppSpacing.sm,
+                ),
+                decoration: BoxDecoration(
+                  gradient: AppColors.primaryGradient,
+                  borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
+                  boxShadow: [
+                    BoxShadow(
+                      color: AppColors.primary.withValues(alpha: 0.25),
+                      blurRadius: 16,
+                      offset: const Offset(0, 6),
+                    ),
+                  ],
+                ),
+                child: const Text(
+                  '🐝 BLEE',
+                  style: TextStyle(
+                    color: AppColors.onPrimary,
+                    fontWeight: FontWeight.w900,
+                    fontSize: 20,
+                    letterSpacing: 1.5,
+                  ),
+                ),
+              ),
+              const SizedBox(height: AppSpacing.xl),
+              const SizedBox(
+                width: 24,
+                height: 24,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2.5,
+                  color: AppColors.primary,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ActivityDetailLoader extends ConsumerWidget {
+  final RunSummaryEntity? initialRun;
+  final String? initialRunnerName;
+  final String? runId;
+
+  const _ActivityDetailLoader({
+    required this.initialRun,
+    required this.initialRunnerName,
+    required this.runId,
+  });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final runnerName = initialRunnerName ??
+        ref.watch(currentProfileProvider).value?.displayName ??
+        'Runner';
+
+    if (initialRun != null) {
+      return ActivityDetailScreen(
+        run: initialRun!,
+        runnerName: runnerName,
+      );
+    }
+
+    final id = runId?.trim();
+    if (id == null || id.isEmpty) {
+      return const _RunNotFoundPage();
+    }
+
+    final history = ref.watch(runHistoryNotifierProvider);
+    final match = history.runs.where((r) => r.runId == id).firstOrNull;
+    if (match != null) {
+      return ActivityDetailScreen(
+        run: match,
+        runnerName: runnerName,
+      );
+    }
+
+    if (history.isLoading) {
+      return const _ActivityDetailSkeleton();
+    }
+
+    return const _RunNotFoundPage();
+  }
+}
+
+class _ActivityDetailSkeleton extends StatelessWidget {
+  const _ActivityDetailSkeleton();
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Run Details')),
+      body: SafeArea(
+        child: Padding(
+          padding: AppSpacing.paddingMd,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                height: 220,
+                decoration: BoxDecoration(
+                  color: AppColors.surfaceElevated,
+                  borderRadius: BorderRadius.circular(AppSpacing.radiusLg),
+                  border: Border.all(color: AppColors.surfaceBorder),
+                ),
+              ),
+              const SizedBox(height: AppSpacing.md),
+              Container(
+                height: 96,
+                decoration: BoxDecoration(
+                  color: AppColors.surfaceBase,
+                  borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
+                  border: Border.all(color: AppColors.surfaceBorder),
+                ),
+              ),
+              const SizedBox(height: AppSpacing.md),
+              Container(
+                height: 72,
+                decoration: BoxDecoration(
+                  color: AppColors.surfaceBase,
+                  borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
+                  border: Border.all(color: AppColors.surfaceBorder),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
 

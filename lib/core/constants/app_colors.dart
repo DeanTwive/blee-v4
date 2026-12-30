@@ -13,6 +13,8 @@ abstract final class AppColors {
   static const Color onElectricCobalt = Color(0xFFFFFFFF);
 
   static const Color safetyOrange = Color(0xFFFF5500); // Elite tier / Warning
+  static const Color safetyOrangeText =
+      Color(0xFFFF7A33); // Accessible orange (>= 5.5:1 on tinted dark badge)
 
   // Dark Elevated Slates (Depth without harsh pure black)
   static const Color surfaceBackground = Color(0xFF0D0F12); // Deep Charcoal Slate

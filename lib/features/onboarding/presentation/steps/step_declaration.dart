@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/constants/app_spacing.dart';
 import '../../../../core/constants/app_typography.dart';
+import '../../../auth/presentation/auth_providers.dart';
 import '../onboarding_notifier.dart';
 
 /// Step 7 — Identity Declaration Card. Peak-End Rule: the memorable ending.
@@ -12,6 +13,7 @@ class StepDeclaration extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final state = ref.watch(onboardingNotifierProvider);
+    final profile = ref.watch(currentProfileProvider).value;
     final disableAnimations = MediaQuery.disableAnimationsOf(context);
     final name = state.firstName.trim().isNotEmpty
         ? state.firstName.trim()
@@ -23,9 +25,12 @@ class StepDeclaration extends ConsumerWidget {
     };
     final tierColor = switch (state.tier) {
       'strider' => AppColors.primary,
-      'elite' => AppColors.safetyOrange,
+      'elite' => AppColors.safetyOrangeText,
       _ => AppColors.electricCobaltText,
     };
+    final community = (profile?.city.trim().isNotEmpty ?? false)
+        ? profile!.city
+        : 'Your Local Community';
 
     final identityCard = Container(
       width: double.infinity,
@@ -88,7 +93,7 @@ class StepDeclaration extends ConsumerWidget {
               vertical: AppSpacing.xs,
             ),
             decoration: BoxDecoration(
-              color: tierColor.withValues(alpha: 0.15),
+              color: tierColor.withValues(alpha: 0.16),
               borderRadius: BorderRadius.circular(AppSpacing.radiusFull),
               border: Border.all(color: tierColor.withValues(alpha: 0.4)),
             ),
@@ -103,16 +108,18 @@ class StepDeclaration extends ConsumerWidget {
           ),
           const SizedBox(height: AppSpacing.xl),
           Text(
-            'BGC, Manila · ${DateTime.now().year}',
-            style: AppTypography.caption,
+            '$community · ${DateTime.now().year}',
+            style: AppTypography.caption.copyWith(color: AppColors.textSecondary),
+            textAlign: TextAlign.center,
           ),
           const SizedBox(height: AppSpacing.xs),
           Text(
-            'Identity > Telemetry · blee.app',
+            'Every pace belongs · blee.run',
             style: AppTypography.caption.copyWith(
               color: AppColors.primary,
               fontWeight: FontWeight.w700,
             ),
+            textAlign: TextAlign.center,
           ),
         ],
       ),
@@ -132,11 +139,11 @@ class StepDeclaration extends ConsumerWidget {
           ),
           const SizedBox(height: AppSpacing.xs),
           Text(
-            'Tap the button below to claim your identity.',
+            'Start your first run right away or explore your home base.',
             style: AppTypography.bodyMedium,
             textAlign: TextAlign.center,
           ),
-          const SizedBox(height: AppSpacing.xxl),
+          const SizedBox(height: AppSpacing.xl),
 
           // Identity Card (respects reduced-motion setting)
           if (disableAnimations)
@@ -152,6 +159,28 @@ class StepDeclaration extends ConsumerWidget {
               ),
               child: identityCard,
             ),
+
+          const SizedBox(height: AppSpacing.lg),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Padding(
+                padding: EdgeInsets.only(top: 2),
+                child: Icon(
+                  Icons.health_and_safety_outlined,
+                  size: 16,
+                  color: AppColors.textTertiary,
+                ),
+              ),
+              const SizedBox(width: AppSpacing.xs),
+              Expanded(
+                child: Text(
+                  'Listen to your body — if you feel sharp pain or dizziness, stop and rest. Blee is not medical advice.',
+                  style: AppTypography.caption,
+                ),
+              ),
+            ],
+          ),
         ],
       ),
     );

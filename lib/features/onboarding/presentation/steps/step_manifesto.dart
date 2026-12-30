@@ -54,22 +54,22 @@ class StepManifesto extends StatelessWidget {
             ),
           ),
           const SizedBox(height: AppSpacing.xxl),
-          _ManifestoPoint(
+          const _ManifestoPoint(
             icon: Icons.groups_rounded,
             title: 'Community, not competition.',
-            body: 'Your pace doesn\'t define your belonging here.',
+            body: 'Every pace belongs. Showing up matters more than your split.',
           ),
           const SizedBox(height: AppSpacing.lg),
-          _ManifestoPoint(
+          const _ManifestoPoint(
             icon: Icons.loop_rounded,
-            title: 'Consistency, not PRs.',
-            body: 'The rhythm you build outlasts any personal record.',
+            title: 'Consistency, not pressure.',
+            body: 'The weekly rhythm you build outlasts any single personal record.',
           ),
           const SizedBox(height: AppSpacing.lg),
-          _ManifestoPoint(
+          const _ManifestoPoint(
             icon: Icons.place_rounded,
-            title: 'Local, always.',
-            body: 'BGC, Manila. Your streets. Your tribe.',
+            title: 'Local, wherever you run.',
+            body: 'Your streets. Your parks. Your local running community.',
           ),
         ],
       ),
@@ -107,7 +107,10 @@ class _ManifestoPoint extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(title, style: AppTypography.titleMedium.copyWith(fontSize: 15)),
+              Text(
+                title,
+                style: AppTypography.titleMedium.copyWith(fontSize: 15),
+              ),
               const SizedBox(height: AppSpacing.xxs),
               Text(body, style: AppTypography.bodyMedium),
             ],

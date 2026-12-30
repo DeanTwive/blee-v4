@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
+import '../../../core/utils/geo_math.dart';
 import '../domain/run_summary_entity.dart';
 
 /// Validation result for raw telemetry coordinates.
@@ -111,17 +112,18 @@ abstract final class GpsFilter {
   /// Uses an adaptive low-pass filter specifically tuned for human running kinematics.
   /// When transitioning from a standstill or cold start, applies fast attack
   /// so pace becomes responsive immediately without a 15-second lag.
-  /// When steadily running, applies smooth filtering (alpha = 0.18, ~5.5s time constant)
-  /// to eliminate GPS carrier jitter and pedestrian hand-swing oscillations.
+  /// When [dtSeconds] is provided, uses a continuous time-constant alpha
+  /// `1.0 - exp(-dtSeconds / tau)` (`tau = 1.5s` stopping, `4.5s` moving) so
+  /// variable GPS intervals and iOS `distanceFilter` behave consistently.
   static double smoothAthleticSpeed({
     required double rawSpeed,
     required double previousSmoothedSpeed,
     double defaultAlpha = 0.18,
+    double? dtSeconds,
   }) {
     final safePrev = (previousSmoothedSpeed.isFinite && previousSmoothedSpeed >= 0)
         ? previousSmoothedSpeed
         : 0.0;
-    final alpha = defaultAlpha.isFinite ? defaultAlpha.clamp(0.0, 1.0) : 0.18;
     if (!rawSpeed.isFinite || rawSpeed < 0) return 0.0;
     if (rawSpeed <= 0.1 && safePrev <= 0.3) return 0.0;
 
@@ -130,7 +132,16 @@ abstract final class GpsFilter {
       return rawSpeed;
     }
 
-    // Gentle decay when slowing down significantly or stopping
+    // Time-constant continuous EMA when true inter-fix dtSeconds is supplied
+    if (dtSeconds != null && dtSeconds.isFinite && dtSeconds > 0) {
+      final tau = rawSpeed < 0.3 ? 1.5 : 4.5;
+      final alpha = (1.0 - math.exp(-dtSeconds / tau)).clamp(0.0, 1.0);
+      return (alpha * rawSpeed) + ((1.0 - alpha) * safePrev);
+    }
+
+    final alpha = defaultAlpha.isFinite ? defaultAlpha.clamp(0.0, 1.0) : 0.18;
+
+    // Gentle decay when slowing down significantly or stopping (legacy 1 Hz path)
     if (rawSpeed < 0.3 && safePrev > 0.5) {
       return safePrev * 0.75;
     }
@@ -152,28 +163,32 @@ abstract final class GpsFilter {
   /// Pace Display Damping / Slew-Rate Limiter:
   /// Prevents instantaneous pace numbers on the HUD from aggressively jumping back and forth
   /// (e.g. 8:00 -> 12:00 -> 6:00 within seconds).
-  /// Enforces a maximum step rate per second (default 4.0 - 5.0 s/s) so pace transitions
-  /// smoothly and naturally, matching Strava and Garmin watches.
+  /// Enforces a maximum step rate per second (default 4.0 s/s) scaled by [dtSeconds].
+  /// Returns `0.0` immediately when stopped/unpaced (`!targetPace.isFinite || targetPace <= 0`)
+  /// so the HUD displays `--:--` rather than counting pace downward toward `0:08/km`.
   static double dampPaceChange({
     required double targetPace,
     required double currentDisplayedPace,
     double maxStepPerSecond = 4.0,
+    double dtSeconds = 1.0,
   }) {
-    if (targetPace <= 0) {
-      // Gracefully decay to 0 when stopping
-      if (currentDisplayedPace <= 0) return 0.0;
-      final decayed = currentDisplayedPace - (maxStepPerSecond * 2);
-      return decayed > 0 ? decayed : 0.0;
+    if (!targetPace.isFinite || targetPace <= 0) {
+      return 0.0;
     }
-    if (currentDisplayedPace <= 0) {
+    if (!currentDisplayedPace.isFinite || currentDisplayedPace <= 0) {
       // Immediate acquisition upon starting to run
       return targetPace;
     }
+    final safeDt = dtSeconds.isFinite ? dtSeconds.clamp(0.1, 10.0) : 1.0;
+    final safeRate = (maxStepPerSecond.isFinite && maxStepPerSecond > 0)
+        ? maxStepPerSecond
+        : 4.0;
+    final maxStep = safeRate * safeDt;
     final diff = targetPace - currentDisplayedPace;
-    if (diff > maxStepPerSecond) {
-      return currentDisplayedPace + maxStepPerSecond;
-    } else if (diff < -maxStepPerSecond) {
-      return currentDisplayedPace - maxStepPerSecond;
+    if (diff > maxStep) {
+      return currentDisplayedPace + maxStep;
+    } else if (diff < -maxStep) {
+      return currentDisplayedPace - maxStep;
     }
     return targetPace;
   }
@@ -181,12 +196,16 @@ abstract final class GpsFilter {
   /// Calculates Alberto Minetti Grade Adjusted Pace (GAP).
   /// Cr(i) = 155.4*i^5 - 30.4*i^4 - 43.3*i^3 + 46.3*i^2 + 19.5*i + 3.6 J/(kg*m).
   /// Normalised to flat ground Cr_flat = 3.6 J/(kg*m).
+  /// Output is clamped to human physiological pace bounds `[120.0, 1500.0]` s/km.
   static double calculateMinettiGap({
     required double actualPaceSecondsPerKm,
     required double gradientFraction, // e.g. +0.08 for 8%
   }) {
-    if (actualPaceSecondsPerKm <= 0 || actualPaceSecondsPerKm.isInfinite || actualPaceSecondsPerKm.isNaN) {
+    if (!actualPaceSecondsPerKm.isFinite || actualPaceSecondsPerKm <= 0) {
       return 0.0;
+    }
+    if (!gradientFraction.isFinite) {
+      return actualPaceSecondsPerKm.clamp(120.0, 1500.0);
     }
 
     // Clamp gradient to Minetti physiological domain [-0.45, +0.45]
@@ -202,13 +221,17 @@ abstract final class GpsFilter {
     const crFlat = 3.6;
 
     final costRatio = cr / crFlat;
-    if (costRatio <= 0.1) return actualPaceSecondsPerKm;
+    if (!costRatio.isFinite || costRatio <= 0.1) {
+      return actualPaceSecondsPerKm.clamp(120.0, 1500.0);
+    }
 
-    return actualPaceSecondsPerKm / costRatio;
+    return (actualPaceSecondsPerKm / costRatio).clamp(120.0, 1500.0);
   }
 
-  /// Dual-Speed ACSM Metabolic Energy Model.
+  /// Smooth Dual-Speed ACSM Metabolic Energy Model.
   /// Computes estimated Kcal burned in a 1-second interval.
+  /// Smoothly blends walking and running VO2 equations across 5.5–8.0 km/h
+  /// to eliminate the discontinuous jump at 8.0 km/h, and clamps uphill grade to [0.0, 0.45].
   static double calculateAcsmKcalBurnPerSecond({
     required double speedMps,
     required double gradientFraction,
@@ -224,16 +247,16 @@ abstract final class GpsFilter {
 
     final speedMPerMin = speedMps * 60.0;
     final speedKmH = speedMps * 3.6;
-    final uphillGrade = math.max(0.0, gradientFraction);
+    final uphillGrade = gradientFraction.clamp(0.0, 0.45);
 
-    double vo2MlPerKgMin;
-    if (speedKmH >= 8.0) {
-      // ACSM Running Equation: VO2 = (0.2 * S) + (0.9 * S * G) + 3.5
-      vo2MlPerKgMin = (0.2 * speedMPerMin) + (0.9 * speedMPerMin * uphillGrade) + 3.5;
-    } else {
-      // ACSM Walking Equation: VO2 = (0.1 * S) + (1.8 * S * G) + 3.5
-      vo2MlPerKgMin = (0.1 * speedMPerMin) + (1.8 * speedMPerMin * uphillGrade) + 3.5;
-    }
+    // ACSM Walking Equation: VO2 = (0.1 * S) + (1.8 * S * G) + 3.5
+    final walkVo2 = (0.1 * speedMPerMin) + (1.8 * speedMPerMin * uphillGrade) + 3.5;
+    // ACSM Running Equation: VO2 = (0.2 * S) + (0.9 * S * G) + 3.5
+    final runVo2 = (0.2 * speedMPerMin) + (0.9 * speedMPerMin * uphillGrade) + 3.5;
+
+    // Linear blend across 5.5–8.0 km/h for a continuous transition
+    final runBlend = ((speedKmH - 5.5) / 2.5).clamp(0.0, 1.0);
+    final vo2MlPerKgMin = (walkVo2 * (1.0 - runBlend)) + (runVo2 * runBlend);
 
     // Kcal per minute = (VO2 * Weight / 1000) * 4.86
     final kcalPerMinute = (vo2MlPerKgMin * runnerWeightKg / 1000.0) * 4.86;
@@ -241,9 +264,11 @@ abstract final class GpsFilter {
   }
 
   /// 5-Point Median Filter for Continuous Altitude Smoothing.
+  /// Filters out non-finite values (`NaN`, `Infinity`) before sorting.
   static double medianFilter(List<double> recentAltitudes) {
-    if (recentAltitudes.isEmpty) return 0.0;
-    final sorted = List<double>.from(recentAltitudes)..sort();
+    final sorted = recentAltitudes.where((v) => v.isFinite).toList();
+    if (sorted.isEmpty) return 0.0;
+    sorted.sort();
     final middle = sorted.length ~/ 2;
     if (sorted.length % 2 == 1) {
       return sorted[middle];
@@ -269,101 +294,105 @@ abstract final class GpsFilter {
   }
 
   /// Calculates Great-Circle Haversine distance in meters.
+  /// Delegates directly to [GeoMath.haversineDistance].
   static double haversineDistance(double lat1, double lon1, double lat2, double lon2) {
-    const r = 6371000.0; // Earth radius in meters
-    final dLat = _rad(lat2 - lat1);
-    final dLon = _rad(lon2 - lon1);
-
-    final a = math.sin(dLat / 2) * math.sin(dLat / 2) +
-        math.cos(_rad(lat1)) *
-            math.cos(_rad(lat2)) *
-            math.sin(dLon / 2) *
-            math.sin(dLon / 2);
-    final clampedA = a.clamp(0.0, 1.0);
-
-    final c = 2 * math.atan2(math.sqrt(clampedA), math.sqrt(1.0 - clampedA));
-    return r * c;
+    return GeoMath.haversineDistance(
+      lat1: lat1,
+      lng1: lon1,
+      lat2: lat2,
+      lng2: lon2,
+    );
   }
 
-  /// Ramer-Douglas-Peucker (RDP) Polyline Decimation.
-  /// Compresses thousands of GPS coordinates into essential vertices for smooth 60 FPS map rendering.
+  /// Iterative Ramer-Douglas-Peucker (RDP) Polyline Decimation.
+  /// Uses latitude-corrected point-to-segment distance and an iterative index stack
+  /// (never infinite-line distance or recursive `sublist()`), preserving out-and-back
+  /// and closed-loop routes cleanly.
   static List<BreadcrumbPoint> decimatePolyline(
     List<BreadcrumbPoint> points, {
     double epsilonMeters = 2.0,
   }) {
-    if (points.length <= 2) return points;
+    if (points.length <= 2) return List.of(points);
 
-    double maxDistance = 0.0;
-    int index = 0;
+    final threshold = (epsilonMeters.isFinite && epsilonMeters >= 0.0)
+        ? epsilonMeters
+        : 2.0;
 
-    for (int i = 1; i < points.length - 1; i++) {
-      final d = _perpendicularDistance(
-        points[i],
-        points.first,
-        points.last,
-      );
-      if (d > maxDistance) {
-        maxDistance = d;
-        index = i;
+    final n = points.length;
+    final keep = List<bool>.filled(n, false);
+    keep[0] = true;
+    keep[n - 1] = true;
+
+    final stack = <(int, int)>[(0, n - 1)];
+
+    while (stack.isNotEmpty) {
+      final (startIdx, endIdx) = stack.removeLast();
+      if (endIdx - startIdx <= 1) continue;
+
+      double maxDistance = -1.0;
+      int maxIndex = startIdx;
+      final lineStart = points[startIdx];
+      final lineEnd = points[endIdx];
+
+      for (int i = startIdx + 1; i < endIdx; i++) {
+        final d = GeoMath.pointToSegmentDistanceMeters(
+          pointLat: points[i].latitude,
+          pointLng: points[i].longitude,
+          segStartLat: lineStart.latitude,
+          segStartLng: lineStart.longitude,
+          segEndLat: lineEnd.latitude,
+          segEndLng: lineEnd.longitude,
+        );
+        if (d > maxDistance) {
+          maxDistance = d;
+          maxIndex = i;
+        }
+      }
+
+      if (maxDistance > threshold) {
+        keep[maxIndex] = true;
+        stack.add((startIdx, maxIndex));
+        stack.add((maxIndex, endIdx));
       }
     }
 
-    if (maxDistance > epsilonMeters) {
-      final left = decimatePolyline(
-        points.sublist(0, index + 1),
-        epsilonMeters: epsilonMeters,
-      );
-      final right = decimatePolyline(
-        points.sublist(index),
-        epsilonMeters: epsilonMeters,
-      );
-      return [...left.sublist(0, left.length - 1), ...right];
-    } else {
-      return [points.first, points.last];
+    final result = <BreadcrumbPoint>[];
+    for (int i = 0; i < n; i++) {
+      if (keep[i]) result.add(points[i]);
     }
+    return result;
   }
 
-  static double _perpendicularDistance(
-    BreadcrumbPoint point,
-    BreadcrumbPoint lineStart,
-    BreadcrumbPoint lineEnd,
-  ) {
-    final x = point.longitude;
-    final y = point.latitude;
-    final x1 = lineStart.longitude;
-    final y1 = lineStart.latitude;
-    final x2 = lineEnd.longitude;
-    final y2 = lineEnd.latitude;
-
-    final dx = x2 - x1;
-    final dy = y2 - y1;
-
-    if (dx == 0 && dy == 0) {
-      return haversineDistance(y, x, y1, x1);
-    }
-
-    final numerator = ((dy * x) - (dx * y) + (x2 * y1) - (y2 * x1)).abs();
-    final denominator = math.sqrt(dy * dy + dx * dx);
-
-    // Approximate conversion from degrees to meters (~111,320m per degree latitude)
-    return (numerator / denominator) * 111320.0;
-  }
-
-  /// Calculates peak 1km segment from a list of breadcrumbs.
+  /// Calculates the fastest completed 1,000m segment from a list of breadcrumbs.
+  ///
+  /// Filters out rejected and invalid fixes, excludes pause/teleport gaps (>300m
+  /// or non-positive time delta), interpolates exact 1,000.0m crossing timestamps
+  /// in milliseconds, and returns a **1-indexed** `peakKmIndex` (`1` for KM 1,
+  /// `2` for KM 2, etc.).
   static ({int peakKmIndex, double paceSecondsPerKm})? findPeakKm(
     List<BreadcrumbPoint> breadcrumbs,
   ) {
-    if (breadcrumbs.length < 2) return null;
+    final valid = breadcrumbs
+        .where((p) =>
+            !p.isRejected &&
+            GeoMath.isValidCoordinate(p.latitude, p.longitude))
+        .toList();
+    if (valid.length < 2) return null;
 
     double bestPace = double.infinity;
     int bestKmIndex = 0;
-    double accumulatedDistance = 0;
+    double accumulatedDistance = 0.0;
     int kmIndex = 0;
-    DateTime kmStart = breadcrumbs.first.timestamp;
+    double kmStartMs = valid.first.timestamp.millisecondsSinceEpoch.toDouble();
 
-    for (int i = 1; i < breadcrumbs.length; i++) {
-      final prev = breadcrumbs[i - 1];
-      final curr = breadcrumbs[i];
+    for (int i = 1; i < valid.length; i++) {
+      final prev = valid[i - 1];
+      final curr = valid[i];
+
+      final dtMs = curr.timestamp.difference(prev.timestamp).inMilliseconds;
+      if (dtMs <= 0) {
+        continue;
+      }
 
       final delta = haversineDistance(
         prev.latitude,
@@ -371,27 +400,42 @@ abstract final class GpsFilter {
         curr.latitude,
         curr.longitude,
       );
-      accumulatedDistance += delta;
 
-      if (accumulatedDistance >= 1000.0) {
-        final kmDurationSeconds =
-            curr.timestamp.difference(kmStart).inSeconds.toDouble();
-        if (kmDurationSeconds > 0) {
-          final pace = kmDurationSeconds;
-          if (pace < bestPace) {
-            bestPace = pace;
+      // Exclude jump/pause gaps (>300m) without charging gap duration to the active km
+      if (!delta.isFinite || delta > 300.0) {
+        kmStartMs += dtMs;
+        continue;
+      }
+
+      double remainingDist = delta;
+      double segStartMs = prev.timestamp.millisecondsSinceEpoch.toDouble();
+      double segDtMs = dtMs.toDouble();
+
+      while (accumulatedDistance + remainingDist >= 1000.0 && remainingDist > 0) {
+        final neededDist = 1000.0 - accumulatedDistance;
+        final fraction = (neededDist / remainingDist).clamp(0.0, 1.0);
+        final crossingMs = segStartMs + (segDtMs * fraction);
+
+        kmIndex++; // 1-indexed: 1 for KM 1, 2 for KM 2, ...
+        final kmDurationSeconds = (crossingMs - kmStartMs) / 1000.0;
+        if (kmDurationSeconds.isFinite && kmDurationSeconds > 0) {
+          if (kmDurationSeconds < bestPace) {
+            bestPace = kmDurationSeconds;
             bestKmIndex = kmIndex;
           }
         }
-        kmIndex++;
-        accumulatedDistance -= 1000.0;
-        kmStart = curr.timestamp;
+
+        kmStartMs = crossingMs;
+        segStartMs = crossingMs;
+        segDtMs -= segDtMs * fraction;
+        remainingDist -= neededDist;
+        accumulatedDistance = 0.0;
       }
+
+      accumulatedDistance += remainingDist;
     }
 
-    if (bestPace == double.infinity) return null;
+    if (bestPace == double.infinity || bestKmIndex <= 0) return null;
     return (peakKmIndex: bestKmIndex, paceSecondsPerKm: bestPace);
   }
-
-  static double _rad(double d) => d * math.pi / 180.0;
 }

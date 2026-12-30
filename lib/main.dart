@@ -1,3 +1,4 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_crashlytics/firebase_crashlytics.dart';
@@ -22,6 +23,18 @@ Future<void> main() async {
     if (kDebugMode) {
       debugPrint('[main] Firebase initialization error: $e');
       debugPrint(stack.toString());
+    }
+  }
+
+  if (firebaseInitialized) {
+    try {
+      FirebaseFirestore.instance.settings = const Settings(
+        persistenceEnabled: true,
+      );
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('[main] Firestore persistence config failed: $e');
+      }
     }
   }
 
@@ -65,10 +78,19 @@ Future<void> main() async {
       await Supabase.initialize(
         url: supabaseUrl,
         anonKey: supabaseAnonKey,
-        accessToken: () async =>
-            Firebase.apps.isNotEmpty
-                ? FirebaseAuth.instance.currentUser?.getIdToken()
-                : null,
+        accessToken: () async {
+          if (Firebase.apps.isEmpty) return null;
+          try {
+            return await FirebaseAuth.instance.currentUser?.getIdToken();
+          } catch (e) {
+            if (kDebugMode) {
+              debugPrint(
+                '[main] Firebase getIdToken failed (possibly offline): $e',
+              );
+            }
+            return null;
+          }
+        },
       );
     } catch (e, stack) {
       AppCrashReporter.recordError(

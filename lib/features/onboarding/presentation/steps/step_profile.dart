@@ -21,13 +21,18 @@ class _StepProfileState extends ConsumerState<StepProfile> {
     super.initState();
     final initial = ref.read(onboardingNotifierProvider).firstName;
     _nameController = TextEditingController(text: initial);
-    _nameController.addListener(() {
-      ref.read(onboardingNotifierProvider.notifier).setFirstName(_nameController.text);
-    });
+    _nameController.addListener(_onNameChanged);
+  }
+
+  void _onNameChanged() {
+    ref
+        .read(onboardingNotifierProvider.notifier)
+        .setFirstName(_nameController.text);
   }
 
   @override
   void dispose() {
+    _nameController.removeListener(_onNameChanged);
     _nameController.dispose();
     super.dispose();
   }
@@ -117,7 +122,7 @@ class _StepProfileState extends ConsumerState<StepProfile> {
                               ),
                             ),
                             Text(
-                              'Blee Runner · BGC Cluster',
+                              'Blee Runner · Your Local Running Community',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: AppTypography.caption.copyWith(
@@ -140,10 +145,18 @@ class _StepProfileState extends ConsumerState<StepProfile> {
             autofocus: true,
             maxLength: 50,
             textCapitalization: TextCapitalization.words,
+            textInputAction: TextInputAction.done,
+            onFieldSubmitted: (_) {
+              FocusScope.of(context).unfocus();
+              if (_nameController.text.trim().isNotEmpty) {
+                ref.read(onboardingNotifierProvider.notifier).nextStep();
+              }
+            },
             style: AppTypography.titleLarge,
             decoration: const InputDecoration(
               hintText: 'e.g. Marco, Katrina...',
               prefixIcon: Icon(Icons.person_outline_rounded),
+              counterText: '',
             ),
           ),
           const SizedBox(height: AppSpacing.xl),
@@ -165,7 +178,7 @@ class _StepProfileState extends ConsumerState<StepProfile> {
                   child: Text(
                     'Your first name will appear on your Run Receipts.',
                     style: AppTypography.bodyMedium
-                        .copyWith(color: AppColors.primary),
+                        .copyWith(color: AppColors.textPrimary),
                   ),
                 ),
               ],

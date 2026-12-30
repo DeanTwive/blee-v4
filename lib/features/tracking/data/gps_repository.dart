@@ -9,14 +9,29 @@ import '../domain/run_summary_entity.dart';
 
 abstract class IGpsRepository {
   Future<bool> checkPermission();
+  Future<LocationPermission> checkPermissionStatus();
+  Future<bool> isPreciseLocationEnabled();
   Future<bool> requestPermission();
   Future<bool> isLocationServiceEnabled();
   Future<bool> openLocationSettings();
   Future<bool> openAppSettings();
+  Future<Position?> getLastKnownPosition();
   Future<Position?> getCurrentPosition();
   Stream<Position> getPositionStream({LocationSettings? settings});
   Future<void> saveBreadcrumb(BreadcrumbPoint point);
   Future<void> saveBreadcrumbBatch(List<BreadcrumbPoint> points);
+  Future<void> checkpointBatch({
+    required String runId,
+    required List<BreadcrumbPoint> points,
+    required String status,
+    required double distanceMeters,
+    required int movingMs,
+    required int totalSteps,
+    DateTime? startedAt,
+    int? elapsedMs,
+    String userId = 'guest',
+    int? lastEpochId,
+  });
   Future<void> logEvent(RunEvent event);
   Future<void> updateRunRecord({
     required String runId,
@@ -27,8 +42,11 @@ abstract class IGpsRepository {
     int movingMs = 0,
     double distanceMeters = 0.0,
     int totalSteps = 0,
+    String userId = 'guest',
+    int? lastEpochId,
   });
-  Future<Map<String, dynamic>?> getUnfinishedRun();
+  Future<Map<String, dynamic>?> getRunRecord(String runId);
+  Future<Map<String, dynamic>?> getUnfinishedRun({String? userId});
   Future<List<BreadcrumbPoint>> getBreadcrumbs(String runId);
   Future<List<RunEvent>> getEvents(String runId);
   Future<void> deleteBreadcrumbs(String runId);
@@ -42,7 +60,19 @@ class GpsRepository implements IGpsRepository {
 
   @override
   Future<bool> isLocationServiceEnabled() async {
-    return Geolocator.isLocationServiceEnabled();
+    try {
+      return await Geolocator.isLocationServiceEnabled();
+    } catch (e, st) {
+      if (kDebugMode) {
+        debugPrint('[GpsRepository] isLocationServiceEnabled error: $e');
+      }
+      AppCrashReporter.recordError(
+        e,
+        st,
+        reason: 'is_location_service_enabled_error',
+      );
+      return false;
+    }
   }
 
   @override
@@ -74,8 +104,39 @@ class GpsRepository implements IGpsRepository {
   }
 
   @override
+  Future<LocationPermission> checkPermissionStatus() async {
+    try {
+      return await Geolocator.checkPermission();
+    } catch (e, st) {
+      if (kDebugMode) {
+        debugPrint('[GpsRepository] checkPermissionStatus error: $e');
+      }
+      AppCrashReporter.recordError(e, st, reason: 'check_permission_status_error');
+      return LocationPermission.denied;
+    }
+  }
+
+  @override
+  Future<bool> isPreciseLocationEnabled() async {
+    if (kIsWeb) return true;
+    try {
+      final accuracy = await Geolocator.getLocationAccuracy();
+      return accuracy == LocationAccuracyStatus.precise;
+    } on UnsupportedError {
+      // Legacy platforms without approximate-location toggle default to precise.
+      return true;
+    } catch (e, st) {
+      if (kDebugMode) {
+        debugPrint('[GpsRepository] isPreciseLocationEnabled error: $e');
+      }
+      AppCrashReporter.recordError(e, st, reason: 'is_precise_location_error');
+      return false;
+    }
+  }
+
+  @override
   Future<bool> checkPermission() async {
-    final permission = await Geolocator.checkPermission();
+    final permission = await checkPermissionStatus();
     return permission == LocationPermission.always ||
         permission == LocationPermission.whileInUse;
   }
@@ -105,6 +166,20 @@ class GpsRepository implements IGpsRepository {
     }
     return permission == LocationPermission.always ||
         permission == LocationPermission.whileInUse;
+  }
+
+  @override
+  Future<Position?> getLastKnownPosition() async {
+    if (kIsWeb) return null;
+    try {
+      return await Geolocator.getLastKnownPosition();
+    } catch (e, st) {
+      if (kDebugMode) {
+        debugPrint('[GpsRepository] getLastKnownPosition failed: $e');
+      }
+      AppCrashReporter.recordError(e, st, reason: 'get_last_known_position_error');
+      return null;
+    }
   }
 
   @override
@@ -139,12 +214,13 @@ class GpsRepository implements IGpsRepository {
     } else if (defaultTargetPlatform == TargetPlatform.android) {
       resolvedSettings = AndroidSettings(
         accuracy: LocationAccuracy.bestForNavigation,
-        distanceFilter: 0,
+        distanceFilter: 2,
         intervalDuration: const Duration(seconds: 1),
         foregroundNotificationConfig: const ForegroundNotificationConfig(
           notificationTitle: 'Blee Running Tracker',
           notificationText: 'Tracking your run in the background',
-          enableWakeLock: true,
+          enableWakeLock: false,
+          setOngoing: true,
         ),
       );
     } else if (defaultTargetPlatform == TargetPlatform.iOS ||
@@ -178,6 +254,33 @@ class GpsRepository implements IGpsRepository {
   }
 
   @override
+  Future<void> checkpointBatch({
+    required String runId,
+    required List<BreadcrumbPoint> points,
+    required String status,
+    required double distanceMeters,
+    required int movingMs,
+    required int totalSteps,
+    DateTime? startedAt,
+    int? elapsedMs,
+    String userId = 'guest',
+    int? lastEpochId,
+  }) {
+    return _db.checkpointBatch(
+      runId: runId,
+      points: points,
+      status: status,
+      distanceMeters: distanceMeters,
+      movingMs: movingMs,
+      totalSteps: totalSteps,
+      startedAt: startedAt,
+      elapsedMs: elapsedMs,
+      userId: userId,
+      lastEpochId: lastEpochId,
+    );
+  }
+
+  @override
   Future<void> logEvent(RunEvent event) {
     return _db.logEvent(event);
   }
@@ -192,6 +295,8 @@ class GpsRepository implements IGpsRepository {
     int movingMs = 0,
     double distanceMeters = 0.0,
     int totalSteps = 0,
+    String userId = 'guest',
+    int? lastEpochId,
   }) {
     return _db.updateRunRecord(
       runId: runId,
@@ -202,12 +307,19 @@ class GpsRepository implements IGpsRepository {
       movingMs: movingMs,
       distanceMeters: distanceMeters,
       totalSteps: totalSteps,
+      userId: userId,
+      lastEpochId: lastEpochId,
     );
   }
 
   @override
-  Future<Map<String, dynamic>?> getUnfinishedRun() {
-    return _db.getUnfinishedRun();
+  Future<Map<String, dynamic>?> getRunRecord(String runId) {
+    return _db.getRunRecord(runId);
+  }
+
+  @override
+  Future<Map<String, dynamic>?> getUnfinishedRun({String? userId}) {
+    return _db.getUnfinishedRun(userId: userId);
   }
 
   @override

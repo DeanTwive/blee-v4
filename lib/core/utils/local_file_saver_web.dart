@@ -2,14 +2,22 @@
 import 'dart:html' as html;
 import 'dart:typed_data';
 
-Future<String> saveImageBytesLocally({
+final RegExp _unsafeWebFileNameChars = RegExp(r'[^a-zA-Z0-9._-]');
+
+Future<String?> saveFileBytesLocally({
   required Uint8List bytes,
   required String fileName,
+  String mimeType = 'application/octet-stream',
 }) async {
-  final blob = html.Blob([bytes], 'image/png');
+  final sanitized = fileName.replaceAll(_unsafeWebFileNameChars, '_');
+  final safeName = (sanitized.isEmpty || sanitized == '.' || sanitized == '..')
+      ? 'blee_export.bin'
+      : sanitized;
+
+  final blob = html.Blob([bytes], mimeType);
   final url = html.Url.createObjectUrlFromBlob(blob);
   final anchor = html.AnchorElement(href: url)
-    ..setAttribute('download', fileName)
+    ..setAttribute('download', safeName)
     ..style.display = 'none';
   html.document.body?.children.add(anchor);
   anchor.click();

@@ -56,4 +56,9 @@ config/*.json
 *.jks
 *.p12
 *.mobileprovision
+*.pem
+*.key
+*.p8
+*.cer
 android/key.properties
+ios/ExportOptions.plist

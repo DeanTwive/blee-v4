@@ -11,12 +11,42 @@ class StepMotivation extends ConsumerWidget {
   const StepMotivation({super.key});
 
   static const _motivations = [
-    (id: 'mental_clarity', emoji: '🧘', label: 'Mental Clarity', sub: 'Running clears my head'),
-    (id: 'health', emoji: '💪', label: 'Health & Longevity', sub: 'Building a body that lasts'),
-    (id: 'marathon_prep', emoji: '🏅', label: 'Race / Marathon Prep', sub: 'Training with a goal race in mind'),
-    (id: 'community', emoji: '🤝', label: 'Community', sub: 'Running is more fun with people'),
-    (id: 'weight_loss', emoji: '🔥', label: 'Weight & Energy', sub: 'Feel lighter and more energised'),
-    (id: 'habit', emoji: '🔁', label: 'Build a Habit', sub: 'Making running part of who I am'),
+    (
+      id: 'mental_clarity',
+      emoji: '🧘',
+      label: 'Mental Clarity',
+      sub: 'Running clears my head',
+    ),
+    (
+      id: 'health',
+      emoji: '💪',
+      label: 'Health & Longevity',
+      sub: 'Building a body that lasts',
+    ),
+    (
+      id: 'marathon_prep',
+      emoji: '🏅',
+      label: 'Race / Marathon Prep',
+      sub: 'Training with a goal race in mind',
+    ),
+    (
+      id: 'community',
+      emoji: '🤝',
+      label: 'Community',
+      sub: 'Running is more fun with people',
+    ),
+    (
+      id: 'weight_loss',
+      emoji: '🔥',
+      label: 'Energy & Vitality',
+      sub: 'Feel stronger and more energized',
+    ),
+    (
+      id: 'habit',
+      emoji: '🔁',
+      label: 'Build a Habit',
+      sub: 'Making running part of who I am',
+    ),
   ];
 
   @override
@@ -131,8 +161,9 @@ class _MotivationCard extends StatelessWidget {
             const SizedBox(height: AppSpacing.xs),
             Text(
               label,
-              style: AppTypography.caption.copyWith(
-                color: isSelected ? AppColors.primary : AppColors.textPrimary,
+              style: AppTypography.bodyMedium.copyWith(
+                fontSize: 14,
+                color: AppColors.textPrimary,
                 fontWeight: FontWeight.w700,
               ),
               maxLines: 2,
@@ -142,7 +173,9 @@ class _MotivationCard extends StatelessWidget {
             Text(
               sub,
               style: AppTypography.caption.copyWith(
-                color: AppColors.textTertiary,
+                color: isSelected
+                    ? AppColors.textPrimary
+                    : AppColors.textSecondary,
               ),
               maxLines: 3,
               overflow: TextOverflow.ellipsis,

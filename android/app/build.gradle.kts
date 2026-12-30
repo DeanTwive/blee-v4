@@ -1,3 +1,4 @@
+import org.gradle.api.GradleException
 import java.io.FileInputStream
 import java.util.Properties
 
@@ -21,6 +22,9 @@ val hasReleaseKeystore = keystorePropertiesFile.exists()
 if (hasReleaseKeystore) {
     FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
 }
+val requireReleaseSigning =
+    (project.findProperty("requireReleaseSigning")?.toString()?.toBoolean() == true) ||
+        gradle.startParameter.taskNames.any { it.contains("bundleRelease", ignoreCase = true) }
 
 android {
     namespace = "com.blee.blee"
@@ -59,8 +63,21 @@ android {
 
     buildTypes {
         release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
             if (hasReleaseKeystore) {
                 signingConfig = signingConfigs.getByName("release")
+            } else if (requireReleaseSigning) {
+                throw GradleException(
+                    "Release signing is required when running bundleRelease or with " +
+                        "-PrequireReleaseSigning=true, but android/key.properties was not found. " +
+                        "Provide android/key.properties (storePassword, keyPassword, keyAlias, " +
+                        "storeFile) before building a production release."
+                )
             } else {
                 logger.warn(
                     "WARNING: android/key.properties not found. Falling back to debug signing " +
