@@ -71,12 +71,71 @@ void main() {
       // False indicates saved locally but not yet synced to cloud
       expect(isSynced, isFalse);
 
-      // But locally, it is 100% saved!
-      final localRuns = await storage.loadLocalRuns();
+      // But locally, it is 100% saved in user_123's namespace!
+      final localRuns = await storage.loadLocalRuns(userId: 'user_123');
       expect(localRuns.any((r) => r.runId == 'OFFLINE_RUN_202'), isTrue);
 
-      final pendingIds = await storage.getPendingSyncRunIds();
+      final pendingIds = await storage.getPendingSyncRunIds(userId: 'user_123');
       expect(pendingIds, contains('OFFLINE_RUN_202'));
+
+      // And strictly isolated from other accounts / guest namespace
+      final guestRuns = await storage.loadLocalRuns();
+      expect(guestRuns.any((r) => r.runId == 'OFFLINE_RUN_202'), isFalse);
+    });
+
+    test('anonymous users fail closed and never queue pending cloud syncs', () async {
+      final run = RunSummaryEntity(
+        runId: 'ANON_RUN_505',
+        startedAt: DateTime.now().subtract(const Duration(minutes: 20)),
+        endedAt: DateTime.now(),
+        distanceMeters: 2500.0,
+        durationSeconds: 900,
+        avgPaceSecondsPerKm: 360.0,
+        breadcrumbs: const [],
+      );
+
+      final synced = await storage.saveRun(
+        run,
+        userId: 'firebase_anon_uid_abc123',
+        isAnonymous: true,
+      );
+      expect(synced, isFalse);
+
+      final localRuns = await storage.loadLocalRuns(userId: 'firebase_anon_uid_abc123');
+      expect(localRuns.any((r) => r.runId == 'ANON_RUN_505'), isTrue);
+
+      // Anonymous sessions should not be queued for Firestore sync or fetched
+      final cloudRuns = await storage.fetchUserRunsFromFirestore(
+        userId: 'firebase_anon_uid_abc123',
+        isAnonymous: true,
+      );
+      expect(cloudRuns, isEmpty);
+    });
+
+    test('offline delete tombstone prevents cloud batch sync from resurrecting deleted run', () async {
+      final run = RunSummaryEntity(
+        runId: 'TOMBSTONE_RUN_606',
+        startedAt: DateTime.now().subtract(const Duration(minutes: 30)),
+        endedAt: DateTime.now(),
+        distanceMeters: 4000.0,
+        durationSeconds: 1200,
+        avgPaceSecondsPerKm: 300.0,
+        breadcrumbs: const [],
+      );
+
+      await storage.saveRunLocally(run, userId: 'user_abc', markAsPending: false);
+      await storage.deleteRunLocally('TOMBSTONE_RUN_606', userId: 'user_abc');
+      await storage.markPendingDelete('TOMBSTONE_RUN_606', userId: 'user_abc');
+
+      // Simulate cloud returning the stale doc before remote delete completes
+      final merged = await storage.saveRunsLocallyBatch(
+        [run],
+        userId: 'user_abc',
+      );
+      expect(merged.any((r) => r.runId == 'TOMBSTONE_RUN_606'), isFalse);
+
+      final reloaded = await storage.loadLocalRuns(userId: 'user_abc');
+      expect(reloaded.any((r) => r.runId == 'TOMBSTONE_RUN_606'), isFalse);
     });
 
     test('markRunSyncedLocally removes run from pending queue', () async {

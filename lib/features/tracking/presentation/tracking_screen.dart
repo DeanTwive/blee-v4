@@ -1,11 +1,15 @@
+import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../core/constants/app_spacing.dart';
 import '../../../core/constants/app_typography.dart';
 import '../../../core/router/app_router.dart';
+import '../../../core/services/privacy_zone_service.dart';
 import '../../../core/utils/geo_math.dart';
 import '../../../core/widgets/bouncy_pressable.dart';
 import '../data/gps_repository.dart';
@@ -24,6 +28,8 @@ class TrackingScreen extends ConsumerStatefulWidget {
 class _TrackingScreenState extends ConsumerState<TrackingScreen> {
   bool _cancelled = false;
   bool _isAutoStarting = false;
+  bool _isStopOrDiscardInFlight = false;
+  bool _isRecoveryActionInFlight = false;
 
   @override
   void initState() {
@@ -68,50 +74,103 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
   }
 
   Future<void> _handleStopRun() async {
-    final summary = await ref.read(trackingNotifierProvider.notifier).stopRun();
-    if (!mounted) return;
-    if (summary != null) {
-      context.pushReplacement(Routes.postRun, extra: summary);
-    } else {
-      context.go(Routes.home);
+    if (_isStopOrDiscardInFlight) return;
+    setState(() => _isStopOrDiscardInFlight = true);
+    try {
+      final summary = await ref.read(trackingNotifierProvider.notifier).stopRun();
+      if (!mounted) return;
+      if (summary != null) {
+        context.pushReplacement(Routes.postRun, extra: summary);
+      } else {
+        context.go(Routes.home);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isStopOrDiscardInFlight = false);
+      }
     }
   }
 
   Future<void> _handleDiscardRun() async {
-    await ref.read(trackingNotifierProvider.notifier).discardCurrentRun();
-    if (!mounted) return;
-    context.go(Routes.home);
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Run discarded'),
-        duration: Duration(seconds: 2),
-      ),
-    );
+    if (_isStopOrDiscardInFlight) return;
+    setState(() => _isStopOrDiscardInFlight = true);
+    try {
+      await ref.read(trackingNotifierProvider.notifier).discardCurrentRun();
+      if (!mounted) return;
+      context.go(Routes.home);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Run discarded'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isStopOrDiscardInFlight = false);
+      }
+    }
+  }
+
+  Future<void> _handleResumeUnfinished(String runId) async {
+    if (_isRecoveryActionInFlight) return;
+    setState(() => _isRecoveryActionInFlight = true);
+    try {
+      await ref.read(trackingNotifierProvider.notifier).resumeInterruptedRun(runId);
+    } finally {
+      if (mounted) setState(() => _isRecoveryActionInFlight = false);
+    }
+  }
+
+  Future<void> _handleSaveUnfinished(String runId) async {
+    if (_isRecoveryActionInFlight) return;
+    setState(() => _isRecoveryActionInFlight = true);
+    try {
+      final summary = await ref
+          .read(trackingNotifierProvider.notifier)
+          .recoverAndFinishRun(runId);
+      if (summary != null && mounted) {
+        context.pushReplacement(Routes.postRun, extra: summary);
+      }
+    } finally {
+      if (mounted) setState(() => _isRecoveryActionInFlight = false);
+    }
+  }
+
+  Future<void> _handleDiscardUnfinished(String runId) async {
+    if (_isRecoveryActionInFlight) return;
+    setState(() => _isRecoveryActionInFlight = true);
+    try {
+      await ref.read(trackingNotifierProvider.notifier).discardUnfinishedRun(runId);
+    } finally {
+      if (mounted) setState(() => _isRecoveryActionInFlight = false);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final state = ref.watch(trackingNotifierProvider);
+    // Scope root TrackingScreen rebuilds to coarse status transitions rather than 1Hz telemetry ticks.
+    final status = ref.watch(trackingNotifierProvider.select((s) => s.status));
+    final hasUnfinished = ref.watch(
+      trackingNotifierProvider.select((s) => s.unfinishedRun != null),
+    );
+    final hasError = ref.watch(
+      trackingNotifierProvider.select((s) => s.errorMessage != null),
+    );
 
-    // Only during initial post-frame mount if autoStart is requested,
-    // display _AcquiringView to avoid 1-frame flicker. Never override during active/stopped run.
     final effectiveStatus = (_isAutoStarting &&
             !_cancelled &&
-            state.status == TrackingStatus.idle &&
-            state.unfinishedRun == null &&
-            state.errorMessage == null)
+            status == TrackingStatus.idle &&
+            !hasUnfinished &&
+            !hasError)
         ? TrackingStatus.acquiring
-        : state.status;
+        : status;
 
     return Scaffold(
       backgroundColor: AppColors.surfaceBackground,
       body: SafeArea(
         child: switch (effectiveStatus) {
           TrackingStatus.idle => _IdleView(
-              errorMessage: state.errorMessage,
-              unfinishedRun: state.unfinishedRun,
-              latitude: state.currentLatitude ?? state.lastKnownLatitude,
-              longitude: state.currentLongitude ?? state.lastKnownLongitude,
+              isRecoveryBusy: _isRecoveryActionInFlight,
               onStart: () {
                 setState(() => _cancelled = false);
                 ref.read(trackingNotifierProvider.notifier).startRun();
@@ -120,25 +179,16 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
                   ? () => ref.read(trackingNotifierProvider.notifier).startDemoRun()
                   : null,
               onBack: _navigateBackSafely,
-              onResumeUnfinished: (runId) =>
-                  ref.read(trackingNotifierProvider.notifier).resumeInterruptedRun(runId),
-              onSaveUnfinished: (runId) async {
-                final summary = await ref
-                    .read(trackingNotifierProvider.notifier)
-                    .recoverAndFinishRun(runId);
-                if (summary != null && context.mounted) {
-                  context.pushReplacement(Routes.postRun, extra: summary);
-                }
-              },
-              onDiscardUnfinished: (runId) =>
-                  ref.read(trackingNotifierProvider.notifier).discardUnfinishedRun(runId),
+              onResumeUnfinished: _handleResumeUnfinished,
+              onSaveUnfinished: _handleSaveUnfinished,
+              onDiscardUnfinished: _handleDiscardUnfinished,
             ),
           TrackingStatus.stopped => _FinishingRunView(
               onReturnHome: _handleResetFromStopped,
             ),
           TrackingStatus.acquiring => _AcquiringView(onCancel: _handleCancel),
           TrackingStatus.running || TrackingStatus.paused => _RunningHud(
-              state: state,
+              isActionBusy: _isStopOrDiscardInFlight,
               onStopRun: _handleStopRun,
               onDiscardRun: _handleDiscardRun,
             ),
@@ -148,10 +198,35 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
   }
 }
 
-class _FinishingRunView extends StatelessWidget {
+class _FinishingRunView extends StatefulWidget {
   final VoidCallback onReturnHome;
 
   const _FinishingRunView({required this.onReturnHome});
+
+  @override
+  State<_FinishingRunView> createState() => _FinishingRunViewState();
+}
+
+class _FinishingRunViewState extends State<_FinishingRunView> {
+  Timer? _fallbackTimer;
+  bool _showReturnHome = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // Hide "Return to Home" for the first 5 seconds so impatient taps don't abort saving.
+    _fallbackTimer = Timer(const Duration(seconds: 5), () {
+      if (mounted) {
+        setState(() => _showReturnHome = true);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _fallbackTimer?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -195,15 +270,17 @@ class _FinishingRunView extends StatelessWidget {
                 color: AppColors.primary,
               ),
             ),
-            const SizedBox(height: AppSpacing.xl),
-            OutlinedButton(
-              style: OutlinedButton.styleFrom(
-                minimumSize: const Size(160, AppSpacing.minTouchTarget),
-                side: const BorderSide(color: AppColors.surfaceBorder),
+            if (_showReturnHome) ...[
+              const SizedBox(height: AppSpacing.xl),
+              OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(160, AppSpacing.minTouchTarget),
+                  side: const BorderSide(color: AppColors.surfaceBorder),
+                ),
+                onPressed: widget.onReturnHome,
+                child: const Text('Return to Home'),
               ),
-              onPressed: onReturnHome,
-              child: const Text('Return to Home'),
-            ),
+            ],
           ],
         ),
       ),
@@ -213,11 +290,8 @@ class _FinishingRunView extends StatelessWidget {
 
 // ── Idle State ─────────────────────────────────────────────────────────────────
 
-class _IdleView extends StatelessWidget {
-  final String? errorMessage;
-  final Map<String, dynamic>? unfinishedRun;
-  final double? latitude;
-  final double? longitude;
+class _IdleView extends ConsumerWidget {
+  final bool isRecoveryBusy;
   final VoidCallback onStart;
   final VoidCallback? onSimulate;
   final VoidCallback onBack;
@@ -226,10 +300,7 @@ class _IdleView extends StatelessWidget {
   final ValueChanged<String>? onDiscardUnfinished;
 
   const _IdleView({
-    this.errorMessage,
-    this.unfinishedRun,
-    this.latitude,
-    this.longitude,
+    required this.isRecoveryBusy,
     required this.onStart,
     this.onSimulate,
     required this.onBack,
@@ -239,7 +310,28 @@ class _IdleView extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final errorMessage = ref.watch(
+      trackingNotifierProvider.select((s) => s.errorMessage),
+    );
+    final unfinishedRun = ref.watch(
+      trackingNotifierProvider.select((s) => s.unfinishedRun),
+    );
+    final latitude = ref.watch(
+      trackingNotifierProvider.select(
+        (s) => s.currentLatitude ?? s.lastKnownLatitude,
+      ),
+    );
+    final longitude = ref.watch(
+      trackingNotifierProvider.select(
+        (s) => s.currentLongitude ?? s.lastKnownLongitude,
+      ),
+    );
+
+    final locationLabel = (latitude != null && longitude != null)
+        ? GeoMath.resolveApproximateLocation(latitude, longitude)
+        : (errorMessage != null ? 'Location unavailable' : 'Locating...');
+
     return Center(
       child: SingleChildScrollView(
         padding: AppSpacing.screenPadding,
@@ -247,18 +339,19 @@ class _IdleView extends StatelessWidget {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             if (errorMessage != null) ...[
-              _ErrorBanner(message: errorMessage!),
+              _ErrorBanner(message: errorMessage),
               const SizedBox(height: AppSpacing.lg),
             ],
             if (unfinishedRun != null) ...[
               _InterruptedRunCard(
-                runData: unfinishedRun!,
+                runData: unfinishedRun,
+                isBusy: isRecoveryBusy,
                 onResume: () =>
-                    onResumeUnfinished?.call(unfinishedRun!['id'] as String),
+                    onResumeUnfinished?.call(unfinishedRun['id'] as String),
                 onSave: () =>
-                    onSaveUnfinished?.call(unfinishedRun!['id'] as String),
+                    onSaveUnfinished?.call(unfinishedRun['id'] as String),
                 onDiscard: () =>
-                    onDiscardUnfinished?.call(unfinishedRun!['id'] as String),
+                    onDiscardUnfinished?.call(unfinishedRun['id'] as String),
               ),
               const SizedBox(height: AppSpacing.lg),
             ],
@@ -293,17 +386,17 @@ class _IdleView extends StatelessWidget {
             Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                const Icon(
-                  Icons.location_on_rounded,
+                Icon(
+                  latitude != null && longitude != null
+                      ? Icons.location_on_rounded
+                      : Icons.location_searching_rounded,
                   color: AppColors.primary,
                   size: 16,
                 ),
                 const SizedBox(width: AppSpacing.xxs),
                 Flexible(
                   child: Text(
-                    (latitude != null && longitude != null)
-                        ? GeoMath.resolveApproximateLocation(latitude!, longitude!)
-                        : 'BGC, Manila',
+                    locationLabel,
                     style: AppTypography.bodyMedium,
                     textAlign: TextAlign.center,
                     maxLines: 1,
@@ -378,6 +471,9 @@ class _AcquiringViewState extends ConsumerState<_AcquiringView>
   late final AnimationController _countdownController;
   late final CurvedAnimation _progressCurve;
   late final Animation<double> _progress;
+  Timer? _waitTimer;
+  int _elapsedWaitSeconds = 0;
+  bool _initialCalibrationDone = false;
 
   @override
   void initState() {
@@ -403,11 +499,15 @@ class _AcquiringViewState extends ConsumerState<_AcquiringView>
     );
     _progress = Tween<double>(begin: 0.0, end: 1.0).animate(_progressCurve);
 
+    _waitTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      setState(() => _elapsedWaitSeconds++);
+    });
+
     _countdownController.forward().then((_) {
       if (!mounted) return;
+      setState(() => _initialCalibrationDone = true);
       final currentState = ref.read(trackingNotifierProvider);
-      // Only complete acquisition if still acquiring with no permission/location error
-      // and telemetry has already initialized (never bypass a pending OS permission prompt).
       if (currentState.status == TrackingStatus.acquiring &&
           currentState.errorMessage == null &&
           (currentState.elapsedSeconds > 0 || currentState.breadcrumbs.isNotEmpty)) {
@@ -434,6 +534,7 @@ class _AcquiringViewState extends ConsumerState<_AcquiringView>
 
   @override
   void dispose() {
+    _waitTimer?.cancel();
     _pulseCurve.dispose();
     _progressCurve.dispose();
     _pulseController.dispose();
@@ -443,6 +544,8 @@ class _AcquiringViewState extends ConsumerState<_AcquiringView>
 
   @override
   Widget build(BuildContext context) {
+    final showSlowLockActions = _elapsedWaitSeconds >= 5;
+
     return Center(
       child: SingleChildScrollView(
         padding: AppSpacing.screenPadding,
@@ -555,20 +658,21 @@ class _AcquiringViewState extends ConsumerState<_AcquiringView>
             ),
             const SizedBox(height: AppSpacing.sm),
 
-            // Animated Countdown / Calibration Progress Bar
+            // Animated Calibration Progress Bar (switches to indeterminate after 1.5s)
             AnimatedBuilder(
               animation: _progress,
               builder: (context, _) {
                 final pct = (_progress.value * 100).toInt();
+                final indeterminate = _initialCalibrationDone;
                 return Column(
                   children: [
                     ClipRRect(
                       borderRadius: BorderRadius.circular(AppSpacing.radiusFull),
                       child: SizedBox(
-                        width: 200,
+                        width: 220,
                         height: 6,
                         child: LinearProgressIndicator(
-                          value: _progress.value,
+                          value: indeterminate ? null : _progress.value,
                           backgroundColor: AppColors.surfaceBorder,
                           valueColor: const AlwaysStoppedAnimation<Color>(
                             AppColors.primary,
@@ -578,12 +682,13 @@ class _AcquiringViewState extends ConsumerState<_AcquiringView>
                     ),
                     const SizedBox(height: AppSpacing.xs),
                     Text(
-                      pct < 100
-                          ? 'Starting telemetry ($pct%)'
-                          : 'Waiting for GPS lock...',
+                      indeterminate
+                          ? 'Waiting for GPS lock (${_elapsedWaitSeconds}s)...'
+                          : 'Starting telemetry ($pct%)',
                       style: AppTypography.caption.copyWith(
                         color: AppColors.textSecondary,
                         fontWeight: FontWeight.w600,
+                        fontFeatures: const [FontFeature.tabularFigures()],
                       ),
                     ),
                   ],
@@ -595,13 +700,57 @@ class _AcquiringViewState extends ConsumerState<_AcquiringView>
             Text(
               kIsWeb
                   ? 'Desktop browsers use Wi-Fi location (no satellite GPS)'
-                  : 'Move outdoors for best accuracy',
+                  : 'Move outdoors with clear sky view for fastest lock',
               style: AppTypography.bodyMedium.copyWith(
                 color: AppColors.textSecondary,
               ),
               textAlign: TextAlign.center,
             ),
-            const SizedBox(height: AppSpacing.xl),
+
+            if (showSlowLockActions) ...[
+              const SizedBox(height: AppSpacing.lg),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.primary,
+                    foregroundColor: AppColors.onPrimary,
+                    minimumSize: const Size.fromHeight(AppSpacing.minTouchTarget),
+                  ),
+                  icon: const Icon(Icons.directions_run_rounded, size: 20),
+                  label: const Text(
+                    'Start Indoor / Without GPS',
+                    style: TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                  onPressed: () {
+                    ref
+                        .read(trackingNotifierProvider.notifier)
+                        .completeAcquisitionAndRun();
+                  },
+                ),
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.textPrimary,
+                    side: const BorderSide(color: AppColors.surfaceBorderLight),
+                    minimumSize: const Size.fromHeight(AppSpacing.minTouchTarget),
+                  ),
+                  icon: const Icon(Icons.settings_rounded, size: 18),
+                  label: const Text(
+                    'Open Location Settings',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  onPressed: () {
+                    ref.read(gpsRepositoryProvider).openLocationSettings();
+                  },
+                ),
+              ),
+            ],
+
+            const SizedBox(height: AppSpacing.lg),
 
             if (kDebugMode && kIsWeb) ...[
               OutlinedButton.icon(
@@ -663,12 +812,12 @@ class _AcquiringViewState extends ConsumerState<_AcquiringView>
 // ── Live Run HUD (3-Tier Architecture) ─────────────────────────────────────────
 
 class _RunningHud extends ConsumerStatefulWidget {
-  final TrackingState state;
+  final bool isActionBusy;
   final VoidCallback onStopRun;
   final VoidCallback onDiscardRun;
 
   const _RunningHud({
-    required this.state,
+    required this.isActionBusy,
     required this.onStopRun,
     required this.onDiscardRun,
   });
@@ -689,9 +838,24 @@ class _RunningHudState extends ConsumerState<_RunningHud> {
     super.dispose();
   }
 
+  void _cyclePaceDisplayMode() {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _paceDisplayMode = (_paceDisplayMode + 1) % 3;
+    });
+  }
+
+  void _resumeRun() {
+    ref.read(trackingNotifierProvider.notifier).resumeRun();
+  }
+
+  void _pauseRun() {
+    ref.read(trackingNotifierProvider.notifier).pauseRun();
+  }
+
   @override
   Widget build(BuildContext context) {
-    final state = widget.state;
+    final state = ref.watch(trackingNotifierProvider);
     final isPaused = state.status == TrackingStatus.paused;
     final distanceKm = state.distanceKm.toStringAsFixed(2);
     final movingDuration = GeoMath.formatDuration(
@@ -724,15 +888,238 @@ class _RunningHudState extends ConsumerState<_RunningHud> {
         break;
     }
 
-    // Keep both Stats HUD and Full-Screen Live Map mounted in IndexedStack
-    // so StravaRunMap does not tear down / lose camera state when toggling views.
-    return IndexedStack(
-      index: _showMap ? 1 : 0,
-      children: [
-        // ── Mode 0: Primary Hero Metrics Mode ─────────────────────────────────
-        Column(
+    // Mount StravaRunMap ONLY when _showMap == true to eliminate dual-map GPU/tile overhead.
+    if (_showMap) {
+      return Stack(
+        children: [
+          Positioned.fill(
+            child: StravaRunMap(
+              breadcrumbs: state.breadcrumbs,
+              currentLatitude: state.currentLatitude,
+              currentLongitude: state.currentLongitude,
+              isInteractive: true,
+              showLivePuck: true,
+              actionButtonsPadding: const EdgeInsets.only(
+                right: AppSpacing.md,
+                bottom: 140,
+              ),
+            ),
+          ),
+
+          // Floating Top Stats Bar + Compact Status Banners
+          Positioned(
+            top: AppSpacing.sm,
+            left: AppSpacing.md,
+            right: AppSpacing.md,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.md,
+                    vertical: AppSpacing.xs,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.surfaceBackground.withValues(alpha: 0.94),
+                    borderRadius: BorderRadius.circular(AppSpacing.radiusLg),
+                    border: Border.all(color: AppColors.surfaceBorderLight),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.45),
+                        blurRadius: 16,
+                        offset: const Offset(0, 4),
+                      ),
+                    ],
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Flexible(child: _MiniStat(label: 'KM', value: distanceKm)),
+                      Container(
+                        width: 1,
+                        height: 30,
+                        color: AppColors.surfaceBorder,
+                      ),
+                      Flexible(
+                        child: Semantics(
+                          button: true,
+                          label: 'Switch pace mode ($topPaceLabel)',
+                          child: InkWell(
+                            onTap: _cyclePaceDisplayMode,
+                            borderRadius: BorderRadius.circular(AppSpacing.radiusSm),
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(
+                                minWidth: AppSpacing.minTouchTarget,
+                                minHeight: AppSpacing.minTouchTarget,
+                              ),
+                              child: Center(
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: AppSpacing.xxs,
+                                  ),
+                                  child: _MiniStat(
+                                    label: topPaceLabel,
+                                    value: paceValue,
+                                    showSwapIcon: true,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      Container(
+                        width: 1,
+                        height: 30,
+                        color: AppColors.surfaceBorder,
+                      ),
+                      Flexible(
+                        child: _MiniStat(label: 'TIME', value: movingDuration),
+                      ),
+                      const SizedBox(width: AppSpacing.xs),
+                      // Back to stats toggle (>= 48 dp touch target)
+                      Semantics(
+                        button: true,
+                        label: 'Switch to stats view',
+                        child: InkWell(
+                          onTap: () => setState(() => _showMap = false),
+                          borderRadius: BorderRadius.circular(AppSpacing.radiusSm),
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(
+                              minHeight: AppSpacing.minTouchTarget,
+                              minWidth: AppSpacing.minTouchTarget,
+                            ),
+                            child: Center(
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: AppSpacing.sm,
+                                  vertical: AppSpacing.xs,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: AppColors.primary,
+                                  borderRadius:
+                                      BorderRadius.circular(AppSpacing.radiusSm),
+                                ),
+                                child: const Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.bar_chart_rounded,
+                                      size: 14,
+                                      color: AppColors.onPrimary,
+                                    ),
+                                    SizedBox(width: AppSpacing.xxs),
+                                    Text(
+                                      'STATS',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w900,
+                                        color: AppColors.onPrimary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+                if (state.isAutoPaused || isPaused) ...[
+                  const SizedBox(height: AppSpacing.xs),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
+                    child: _PauseStatusBanner(
+                      isAutoPaused: state.isAutoPaused,
+                    ),
+                  ),
+                ],
+                if (accuracy != null && accuracy > 15) ...[
+                  const SizedBox(height: AppSpacing.xs),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
+                    child: _AccuracyBanner(accuracyMeters: accuracy),
+                  ),
+                ],
+                if (state.errorMessage != null) ...[
+                  const SizedBox(height: AppSpacing.xs),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
+                    child: _ErrorBanner(message: state.errorMessage!),
+                  ),
+                ],
+              ],
+            ),
+          ),
+
+          // Floating Bottom Controls
+          Positioned(
+            bottom: AppSpacing.lg,
+            left: AppSpacing.lg,
+            right: AppSpacing.lg,
+            child: Container(
+              padding: const EdgeInsets.symmetric(
+                vertical: AppSpacing.sm,
+                horizontal: AppSpacing.md,
+              ),
+              decoration: BoxDecoration(
+                color: AppColors.surfaceBackground.withValues(alpha: 0.94),
+                borderRadius: BorderRadius.circular(AppSpacing.radiusXl),
+                border: Border.all(color: AppColors.surfaceBorderLight),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.5),
+                    blurRadius: 20,
+                    offset: const Offset(0, 6),
+                  ),
+                ],
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _LabeledControl(
+                    caption: isPaused ? 'Resume' : 'Pause',
+                    child: _CircleButton(
+                      icon: isPaused
+                          ? Icons.play_arrow_rounded
+                          : Icons.pause_rounded,
+                      label: isPaused ? 'Resume run' : 'Pause run',
+                      hint: isPaused
+                          ? 'Double tap to resume tracking'
+                          : 'Double tap to pause tracking',
+                      color: AppColors.surfaceElevated,
+                      iconColor: AppColors.primary,
+                      size: 64,
+                      onTap: isPaused ? _resumeRun : _pauseRun,
+                    ),
+                  ),
+                  _HoldToStopButton(
+                    isPaused: isPaused,
+                    isBusy: widget.isActionBusy,
+                    onResume: _resumeRun,
+                    onStopped: widget.onStopRun,
+                    onDiscard: widget.onDiscardRun,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    // ── Mode 0: Primary Hero Metrics Mode ───────────────────────────────────
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final showRoutePreview = constraints.maxHeight >= 680;
+
+        return Column(
           children: [
-            // ── Top Bar: Quality & Badges ─────────────────────────────────────
+            // ── Top Bar: GPS Quality & Mode Switcher ──────────────────────────
             Padding(
               padding: const EdgeInsets.symmetric(
                 horizontal: AppSpacing.md,
@@ -741,7 +1128,6 @@ class _RunningHudState extends ConsumerState<_RunningHud> {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  // GPS Confidence Pill + Live Location Label
                   Flexible(
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -781,7 +1167,7 @@ class _RunningHudState extends ConsumerState<_RunningHud> {
                                       ? AppColors.primary
                                       : AppColors.warning,
                                   fontWeight: FontWeight.w700,
-                                  fontSize: 10,
+                                  fontSize: 12,
                                 ),
                               ),
                             ],
@@ -798,8 +1184,8 @@ class _RunningHudState extends ConsumerState<_RunningHud> {
                               ),
                               style: const TextStyle(
                                 color: AppColors.textSecondary,
-                                fontSize: 10,
-                                fontWeight: FontWeight.w700,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
                               ),
                               overflow: TextOverflow.ellipsis,
                               maxLines: 1,
@@ -809,100 +1195,40 @@ class _RunningHudState extends ConsumerState<_RunningHud> {
                       ],
                     ),
                   ),
-
                   const SizedBox(width: AppSpacing.xs),
-
-                  // Badges & Map Switcher
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (state.isAutoPaused) ...[
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: AppSpacing.sm,
-                            vertical: AppSpacing.xxs,
-                          ),
-                          decoration: BoxDecoration(
-                            color: AppColors.warning.withValues(alpha: 0.15),
-                            borderRadius:
-                                BorderRadius.circular(AppSpacing.radiusFull),
-                            border: Border.all(
-                              color: AppColors.warning.withValues(alpha: 0.5),
-                            ),
-                          ),
-                          child: Row(
-                            children: [
-                              const Icon(
-                                Icons.pause_circle_filled_rounded,
-                                color: AppColors.warning,
-                                size: 12,
-                              ),
-                              const SizedBox(width: AppSpacing.xxs),
-                              Text(
-                                'AUTO-PAUSED',
-                                style: AppTypography.badge.copyWith(
-                                  color: AppColors.warning,
-                                  fontSize: 10,
-                                ),
-                              ),
-                            ],
-                          ),
+                  // Segmented Mode Switcher (STATS / MAP)
+                  Container(
+                    decoration: BoxDecoration(
+                      color: AppColors.surfaceElevated,
+                      borderRadius: BorderRadius.circular(AppSpacing.radiusFull),
+                      border: Border.all(color: AppColors.surfaceBorder),
+                    ),
+                    padding: const EdgeInsets.all(AppSpacing.xxxs),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _HudModeTab(
+                          label: 'STATS',
+                          icon: Icons.bar_chart_rounded,
+                          isSelected: !_showMap,
+                          onTap: () => setState(() => _showMap = false),
                         ),
-                        const SizedBox(width: AppSpacing.xs),
-                      ] else if (isPaused) ...[
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: AppSpacing.sm,
-                            vertical: AppSpacing.xxs,
-                          ),
-                          decoration: BoxDecoration(
-                            color: AppColors.warning.withValues(alpha: 0.15),
-                            borderRadius:
-                                BorderRadius.circular(AppSpacing.radiusFull),
-                          ),
-                          child: Text(
-                            'MANUAL PAUSE',
-                            style: AppTypography.badge.copyWith(
-                              color: AppColors.warning,
-                              fontSize: 10,
-                            ),
-                          ),
+                        _HudModeTab(
+                          label: 'MAP',
+                          icon: Icons.map_rounded,
+                          isSelected: _showMap,
+                          onTap: () => setState(() => _showMap = true),
                         ),
-                        const SizedBox(width: AppSpacing.xs),
                       ],
-
-                      // Segmented Mode Switcher (STATS / MAP)
-                      Container(
-                        decoration: BoxDecoration(
-                          color: AppColors.surfaceElevated,
-                          borderRadius:
-                              BorderRadius.circular(AppSpacing.radiusFull),
-                          border: Border.all(color: AppColors.surfaceBorder),
-                        ),
-                        padding: const EdgeInsets.all(AppSpacing.xxxs),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            _HudModeTab(
-                              label: 'STATS',
-                              icon: Icons.bar_chart_rounded,
-                              isSelected: !_showMap,
-                              onTap: () => setState(() => _showMap = false),
-                            ),
-                            _HudModeTab(
-                              label: 'MAP',
-                              icon: Icons.map_rounded,
-                              isSelected: _showMap,
-                              onTap: () => setState(() => _showMap = true),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
                 ],
               ),
             ),
+
+            // Full-width Pause Banner (moved out of top bar for clarity & zero crowding)
+            if (state.isAutoPaused || isPaused)
+              _PauseStatusBanner(isAutoPaused: state.isAutoPaused),
 
             // Accuracy warning banner if weak
             if (accuracy != null && accuracy > 15)
@@ -918,7 +1244,6 @@ class _RunningHudState extends ConsumerState<_RunningHud> {
               padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
               child: Column(
                 children: [
-                  // Distance (Primary 72pt Hero, wrapped in FittedBox to prevent overflow)
                   RepaintBoundary(
                     child: Column(
                       children: [
@@ -939,6 +1264,7 @@ class _RunningHudState extends ConsumerState<_RunningHud> {
                             color: AppColors.primary,
                             fontWeight: FontWeight.w800,
                             letterSpacing: 2,
+                            fontSize: 12,
                           ),
                         ),
                       ],
@@ -955,11 +1281,7 @@ class _RunningHudState extends ConsumerState<_RunningHud> {
                           child: _MetricColumn(
                             value: paceValue,
                             label: paceLabel,
-                            onTap: () {
-                              setState(() {
-                                _paceDisplayMode = (_paceDisplayMode + 1) % 3;
-                              });
-                            },
+                            onTap: _cyclePaceDisplayMode,
                             toggleHint: 'toggle',
                           ),
                         ),
@@ -981,126 +1303,26 @@ class _RunningHudState extends ConsumerState<_RunningHud> {
               ),
             ),
 
-            const SizedBox(height: AppSpacing.xs),
-
-            // ── LIVE ROUTE MINI-MAP PREVIEW ───────────────────────────────────
-            Padding(
-              padding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.md,
-                vertical: AppSpacing.xxxs,
-              ),
-              child: InkWell(
-                onTap: () => setState(() => _showMap = true),
-                borderRadius: BorderRadius.circular(AppSpacing.radiusLg),
-                child: Container(
-                  height: 120,
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(AppSpacing.radiusLg),
-                    border: Border.all(color: AppColors.surfaceBorderLight),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.35),
-                        blurRadius: 10,
-                        offset: const Offset(0, 3),
-                      ),
-                    ],
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: Stack(
-                    children: [
-                      Positioned.fill(
-                        child: IgnorePointer(
-                          child: StravaRunMap(
-                            breadcrumbs: state.breadcrumbs,
-                            currentLatitude: state.currentLatitude,
-                            currentLongitude: state.currentLongitude,
-                            isInteractive: false,
-                            showLivePuck: true,
-                          ),
-                        ),
-                      ),
-                      Positioned(
-                        top: 6,
-                        left: 8,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: AppSpacing.xs,
-                            vertical: AppSpacing.xxxs,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.black.withValues(alpha: 0.75),
-                            borderRadius:
-                                BorderRadius.circular(AppSpacing.radiusSm),
-                            border: Border.all(color: AppColors.glassBorder),
-                          ),
-                          child: const Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.route_rounded,
-                                color: AppColors.primary,
-                                size: 11,
-                              ),
-                              SizedBox(width: AppSpacing.xxs),
-                              Text(
-                                'LIVE GPS ROUTE',
-                                style: TextStyle(
-                                  color: AppColors.primary,
-                                  fontSize: 9,
-                                  fontWeight: FontWeight.w900,
-                                  letterSpacing: 0.5,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      Positioned(
-                        bottom: 6,
-                        right: 8,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: AppSpacing.xs,
-                            vertical: AppSpacing.xxxs,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.black.withValues(alpha: 0.75),
-                            borderRadius:
-                                BorderRadius.circular(AppSpacing.radiusFull),
-                            border: Border.all(color: AppColors.glassBorder),
-                          ),
-                          child: const Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.fullscreen_rounded,
-                                color: Colors.white,
-                                size: 12,
-                              ),
-                              SizedBox(width: AppSpacing.xxs),
-                              Text(
-                                'EXPAND MAP',
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 9,
-                                  fontWeight: FontWeight.w800,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
+            // ── LIGHTWEIGHT CUSTOMPAINT LIVE ROUTE PREVIEW (hidden on short viewports < 680dp)
+            if (showRoutePreview) ...[
+              const SizedBox(height: AppSpacing.sm),
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppSpacing.md,
+                  vertical: AppSpacing.xxs,
+                ),
+                child: _LiveRoutePreviewCard(
+                  breadcrumbs: state.breadcrumbs,
+                  onExpand: () => setState(() => _showMap = true),
                 ),
               ),
-            ),
+            ],
 
             const Spacer(),
 
             // ── TIER 2: Swipeable Horizon Cards ───────────────────────────────
-            SizedBox(
-              height: 90,
+            ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 90, maxHeight: 112),
               child: PageView(
                 controller: _pageController,
                 onPageChanged: (idx) => setState(() => _currentCardIndex = idx),
@@ -1110,8 +1332,9 @@ class _RunningHudState extends ConsumerState<_RunningHud> {
                     children: [
                       _SubMetric(
                         label: 'CADENCE',
-                        value: '${state.currentCadenceSpm.round()} SPM',
-                        subtitle: state.isStepBuffered ? '(buffered)' : null,
+                        value: state.currentCadenceSpm > 0
+                            ? '${state.currentCadenceSpm.round()} SPM'
+                            : '--',
                       ),
                       _SubMetric(
                         label: 'EST. STEP',
@@ -1126,7 +1349,7 @@ class _RunningHudState extends ConsumerState<_RunningHud> {
                     ],
                   ),
 
-                  // Card 2: Topography (Elevation & GAP)
+                  // Card 2: Topography (Elevation & Grade-Adjusted Pace)
                   _SwipeCard(
                     children: [
                       _SubMetric(
@@ -1134,7 +1357,7 @@ class _RunningHudState extends ConsumerState<_RunningHud> {
                         value: '+${state.elevationGainMeters.round()} m',
                       ),
                       _SubMetric(
-                        label: 'GAP (MINETTI)',
+                        label: 'GRADE-ADJ. PACE',
                         value: state.currentGapSecondsPerKm > 0
                             ? GeoMath.formatPace(state.currentGapSecondsPerKm)
                             : '--:--',
@@ -1196,178 +1419,15 @@ class _RunningHudState extends ConsumerState<_RunningHud> {
                 AppSpacing.xl,
                 AppSpacing.sm,
                 AppSpacing.xl,
-                AppSpacing.xl,
+                AppSpacing.lg,
               ),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  _CircleButton(
-                    icon: isPaused
-                        ? Icons.play_arrow_rounded
-                        : Icons.pause_rounded,
-                    label: isPaused ? 'Resume run' : 'Pause run',
-                    hint: isPaused
-                        ? 'Double tap to resume tracking'
-                        : 'Double tap to pause tracking',
-                    color: AppColors.surfaceElevated,
-                    iconColor: AppColors.primary,
-                    size: 64,
-                    onTap: isPaused
-                        ? () =>
-                            ref.read(trackingNotifierProvider.notifier).resumeRun()
-                        : () =>
-                            ref.read(trackingNotifierProvider.notifier).pauseRun(),
-                  ),
-                  _HoldToStopButton(
-                    isPaused: isPaused,
-                    onStopped: widget.onStopRun,
-                    onDiscard: widget.onDiscardRun,
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-
-        // ── Mode 1: Full-Screen Live Map Mode ─────────────────────────────────
-        Stack(
-          children: [
-            // Full-screen route map (kept mounted across tab toggles)
-            Positioned.fill(
-              child: StravaRunMap(
-                breadcrumbs: state.breadcrumbs,
-                currentLatitude: state.currentLatitude,
-                currentLongitude: state.currentLongitude,
-                isInteractive: _showMap,
-                showLivePuck: _showMap,
-              ),
-            ),
-
-            // Floating Top Stats Bar
-            Positioned(
-              top: AppSpacing.sm,
-              left: AppSpacing.md,
-              right: AppSpacing.md,
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: AppSpacing.md,
-                  vertical: AppSpacing.xs,
-                ),
-                decoration: BoxDecoration(
-                  color: AppColors.surfaceBackground.withValues(alpha: 0.92),
-                  borderRadius: BorderRadius.circular(AppSpacing.radiusLg),
-                  border: Border.all(color: AppColors.surfaceBorderLight),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.45),
-                      blurRadius: 16,
-                      offset: const Offset(0, 4),
-                    ),
-                  ],
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Flexible(child: _MiniStat(label: 'KM', value: distanceKm)),
-                    Container(width: 1, height: 26, color: AppColors.surfaceBorder),
-                    Flexible(
-                      child: InkWell(
-                        onTap: () => setState(
-                          () => _paceDisplayMode = (_paceDisplayMode + 1) % 3,
-                        ),
-                        borderRadius: BorderRadius.circular(AppSpacing.radiusSm),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: AppSpacing.xxs,
-                            vertical: AppSpacing.xxs,
-                          ),
-                          child: _MiniStat(label: topPaceLabel, value: paceValue),
-                        ),
-                      ),
-                    ),
-                    Container(width: 1, height: 26, color: AppColors.surfaceBorder),
-                    Flexible(
-                      child: _MiniStat(label: 'TIME', value: movingDuration),
-                    ),
-                    const SizedBox(width: AppSpacing.xs),
-                    // Back to stats toggle (>= 48 dp touch target)
-                    Semantics(
-                      button: true,
-                      label: 'Switch to stats view',
-                      child: InkWell(
-                        onTap: () => setState(() => _showMap = false),
-                        borderRadius: BorderRadius.circular(AppSpacing.radiusSm),
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(
-                            minHeight: AppSpacing.minTouchTarget,
-                            minWidth: AppSpacing.minTouchTarget,
-                          ),
-                          child: Center(
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: AppSpacing.sm,
-                                vertical: AppSpacing.xs,
-                              ),
-                              decoration: BoxDecoration(
-                                color: AppColors.primary,
-                                borderRadius:
-                                    BorderRadius.circular(AppSpacing.radiusSm),
-                              ),
-                              child: const Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    Icons.bar_chart_rounded,
-                                    size: 14,
-                                    color: AppColors.onPrimary,
-                                  ),
-                                  SizedBox(width: AppSpacing.xxs),
-                                  Text(
-                                    'STATS',
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w900,
-                                      color: AppColors.onPrimary,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-
-            // Floating Bottom Controls
-            Positioned(
-              bottom: AppSpacing.lg,
-              left: AppSpacing.lg,
-              right: AppSpacing.lg,
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  vertical: AppSpacing.sm,
-                  horizontal: AppSpacing.md,
-                ),
-                decoration: BoxDecoration(
-                  color: AppColors.surfaceBackground.withValues(alpha: 0.92),
-                  borderRadius: BorderRadius.circular(AppSpacing.radiusFull),
-                  border: Border.all(color: AppColors.surfaceBorderLight),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.5),
-                      blurRadius: 20,
-                      offset: const Offset(0, 6),
-                    ),
-                  ],
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                  children: [
-                    _CircleButton(
+                  _LabeledControl(
+                    caption: isPaused ? 'Resume' : 'Pause',
+                    child: _CircleButton(
                       icon: isPaused
                           ? Icons.play_arrow_rounded
                           : Icons.pause_rounded,
@@ -1378,27 +1438,286 @@ class _RunningHudState extends ConsumerState<_RunningHud> {
                       color: AppColors.surfaceElevated,
                       iconColor: AppColors.primary,
                       size: 64,
-                      onTap: isPaused
-                          ? () => ref
-                              .read(trackingNotifierProvider.notifier)
-                              .resumeRun()
-                          : () => ref
-                              .read(trackingNotifierProvider.notifier)
-                              .pauseRun(),
+                      onTap: isPaused ? _resumeRun : _pauseRun,
                     ),
-                    _HoldToStopButton(
-                      isPaused: isPaused,
-                      onStopped: widget.onStopRun,
-                      onDiscard: widget.onDiscardRun,
-                    ),
-                  ],
-                ),
+                  ),
+                  _HoldToStopButton(
+                    isPaused: isPaused,
+                    isBusy: widget.isActionBusy,
+                    onResume: _resumeRun,
+                    onStopped: widget.onStopRun,
+                    onDiscard: widget.onDiscardRun,
+                  ),
+                ],
               ),
             ),
           ],
-        ),
-      ],
+        );
+      },
     );
+  }
+}
+
+/// Lightweight CustomPaint live route preview card for Mode 0 (Stats).
+/// Avoids mounting a second FlutterMap instance while giving instant visual route feedback.
+class _LiveRoutePreviewCard extends StatelessWidget {
+  final List<BreadcrumbPoint> breadcrumbs;
+  final VoidCallback onExpand;
+
+  const _LiveRoutePreviewCard({
+    required this.breadcrumbs,
+    required this.onExpand,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: 'Expand live GPS route map',
+      child: InkWell(
+        onTap: onExpand,
+        borderRadius: BorderRadius.circular(AppSpacing.radiusLg),
+        child: Container(
+          height: 112,
+          width: double.infinity,
+          decoration: BoxDecoration(
+            color: AppColors.surfaceBase,
+            borderRadius: BorderRadius.circular(AppSpacing.radiusLg),
+            border: Border.all(color: AppColors.surfaceBorderLight),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: RepaintBoundary(
+                  child: CustomPaint(
+                    painter: _LiveRoutePreviewPainter(
+                      breadcrumbs: breadcrumbs,
+                      strokeColor: AppColors.primary,
+                    ),
+                  ),
+                ),
+              ),
+              Positioned(
+                top: AppSpacing.xs,
+                left: AppSpacing.xs,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.xs,
+                    vertical: AppSpacing.xxs,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.surfaceBackground.withValues(alpha: 0.85),
+                    borderRadius: BorderRadius.circular(AppSpacing.radiusSm),
+                    border: Border.all(color: AppColors.surfaceBorder),
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.route_rounded,
+                        color: AppColors.primary,
+                        size: 13,
+                      ),
+                      SizedBox(width: AppSpacing.xxs),
+                      Text(
+                        'LIVE GPS ROUTE',
+                        style: TextStyle(
+                          color: AppColors.primary,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.5,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              Positioned(
+                bottom: AppSpacing.xs,
+                right: AppSpacing.xs,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.sm,
+                    vertical: AppSpacing.xxs,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.surfaceElevated.withValues(alpha: 0.92),
+                    borderRadius: BorderRadius.circular(AppSpacing.radiusFull),
+                    border: Border.all(color: AppColors.surfaceBorderLight),
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.fullscreen_rounded,
+                        color: AppColors.textPrimary,
+                        size: 14,
+                      ),
+                      SizedBox(width: AppSpacing.xxs),
+                      Text(
+                        'MAP',
+                        style: TextStyle(
+                          color: AppColors.textPrimary,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _LiveRoutePreviewPainter extends CustomPainter {
+  final List<BreadcrumbPoint> breadcrumbs;
+  final Color strokeColor;
+
+  static final Paint _gridPaint = Paint()
+    ..color = AppColors.surfaceBorder.withValues(alpha: 0.4)
+    ..strokeWidth = 1.0;
+
+  static final Paint _startPaint = Paint()
+    ..color = AppColors.success
+    ..style = PaintingStyle.fill;
+
+  static final Paint _puckBorderPaint = Paint()
+    ..color = AppColors.onPrimary
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 2.0;
+
+  _LiveRoutePreviewPainter({
+    required this.breadcrumbs,
+    required this.strokeColor,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    // Subtle dark tactical grid lines
+    const gridSpacing = 24.0;
+    for (double x = gridSpacing; x < size.width; x += gridSpacing) {
+      canvas.drawLine(Offset(x, 0), Offset(x, size.height), _gridPaint);
+    }
+    for (double y = gridSpacing; y < size.height; y += gridSpacing) {
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), _gridPaint);
+    }
+
+    final segments = PrivacyZoneService.segmentByGaps(breadcrumbs);
+    if (segments.isEmpty) {
+      final center = Offset(size.width / 2, size.height / 2);
+      canvas.drawCircle(
+        center,
+        10,
+        Paint()..color = strokeColor.withValues(alpha: 0.18),
+      );
+      canvas.drawCircle(center, 4, Paint()..color = strokeColor);
+      return;
+    }
+
+    double minLat = double.infinity;
+    double maxLat = -double.infinity;
+    double minLng = double.infinity;
+    double maxLng = -double.infinity;
+    int totalPoints = 0;
+
+    for (final seg in segments) {
+      for (final p in seg) {
+        if (p.latitude < minLat) minLat = p.latitude;
+        if (p.latitude > maxLat) maxLat = p.latitude;
+        if (p.longitude < minLng) minLng = p.longitude;
+        if (p.longitude > maxLng) maxLng = p.longitude;
+        totalPoints++;
+      }
+    }
+
+    const pad = 20.0;
+    final availW = math.max(1.0, size.width - pad * 2);
+    final availH = math.max(1.0, size.height - pad * 2);
+    final dLat = maxLat - minLat;
+    final dLng = maxLng - minLng;
+
+    if (totalPoints < 2 || (dLat == 0 && dLng == 0)) {
+      final center = Offset(size.width / 2, size.height / 2);
+      canvas.drawCircle(
+        center,
+        10,
+        Paint()..color = strokeColor.withValues(alpha: 0.25),
+      );
+      canvas.drawCircle(center, 5, Paint()..color = strokeColor);
+      canvas.drawCircle(center, 5, _puckBorderPaint);
+      return;
+    }
+
+    final scaleX = dLng > 0 ? availW / dLng : double.infinity;
+    final scaleY = dLat > 0 ? availH / dLat : double.infinity;
+    final scale = math.min(scaleX, scaleY);
+    final offsetX = pad + (availW - dLng * scale) / 2;
+    final offsetY = pad + (availH - dLat * scale) / 2;
+
+    Offset project(BreadcrumbPoint p) => Offset(
+          offsetX + (p.longitude - minLng) * scale,
+          offsetY + (maxLat - p.latitude) * scale,
+        );
+
+    final path = Path();
+    Offset? firstOffset;
+    Offset? lastOffset;
+
+    for (final seg in segments) {
+      if (seg.isEmpty) continue;
+      final first = project(seg.first);
+      firstOffset ??= first;
+      lastOffset = first;
+      path.moveTo(first.dx, first.dy);
+      for (int i = 1; i < seg.length; i++) {
+        final pt = project(seg[i]);
+        path.lineTo(pt.dx, pt.dy);
+        lastOffset = pt;
+      }
+    }
+
+    final haloPaint = Paint()
+      ..color = strokeColor.withValues(alpha: 0.28)
+      ..strokeWidth = 7.0
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..style = PaintingStyle.stroke;
+
+    final corePaint = Paint()
+      ..color = strokeColor
+      ..strokeWidth = 3.0
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..style = PaintingStyle.stroke;
+
+    canvas.drawPath(path, haloPaint);
+    canvas.drawPath(path, corePaint);
+
+    if (firstOffset != null) {
+      canvas.drawCircle(firstOffset, 4.0, _startPaint);
+    }
+    if (lastOffset != null) {
+      canvas.drawCircle(
+        lastOffset,
+        9.0,
+        Paint()..color = strokeColor.withValues(alpha: 0.3),
+      );
+      canvas.drawCircle(lastOffset, 5.0, Paint()..color = strokeColor);
+      canvas.drawCircle(lastOffset, 5.0, _puckBorderPaint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _LiveRoutePreviewPainter oldDelegate) {
+    return oldDelegate.breadcrumbs.length != breadcrumbs.length ||
+        !identical(oldDelegate.breadcrumbs, breadcrumbs) ||
+        oldDelegate.strokeColor != strokeColor;
   }
 }
 
@@ -1410,19 +1729,22 @@ class _SwipeCard extends StatelessWidget {
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
-      child: Container(
-        padding: const EdgeInsets.symmetric(
-          horizontal: AppSpacing.md,
-          vertical: AppSpacing.xs,
-        ),
-        decoration: BoxDecoration(
-          color: AppColors.surfaceBase,
-          borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
-          border: Border.all(color: AppColors.surfaceBorder),
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceAround,
-          children: children,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 90),
+        child: Container(
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.md,
+            vertical: AppSpacing.xs,
+          ),
+          decoration: BoxDecoration(
+            color: AppColors.surfaceBase,
+            borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
+            border: Border.all(color: AppColors.surfaceBorder),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceAround,
+            children: children,
+          ),
         ),
       ),
     );
@@ -1432,45 +1754,41 @@ class _SwipeCard extends StatelessWidget {
 class _SubMetric extends StatelessWidget {
   final String label;
   final String value;
-  final String? subtitle;
-  const _SubMetric({required this.label, required this.value, this.subtitle});
+  const _SubMetric({required this.label, required this.value});
 
   @override
   Widget build(BuildContext context) {
     return Flexible(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Text(
-            label,
-            style: AppTypography.caption.copyWith(
-              fontSize: 10,
-              fontWeight: FontWeight.w700,
-              color: AppColors.textSecondary,
-            ),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          const SizedBox(height: AppSpacing.xxxs),
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Text(
-              value,
-              style: AppTypography.titleMedium.copyWith(
-                fontWeight: FontWeight.w800,
-                fontSize: 18,
-                fontFeatures: const [FontFeature.tabularFigures()],
-              ),
-            ),
-          ),
-          if (subtitle != null)
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xxs),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
             Text(
-              subtitle!,
-              style: const TextStyle(fontSize: 9, color: AppColors.warning),
+              label,
+              style: AppTypography.caption.copyWith(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: AppColors.textSecondary,
+              ),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
             ),
-        ],
+            const SizedBox(height: AppSpacing.xxs),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                value,
+                style: AppTypography.titleMedium.copyWith(
+                  fontWeight: FontWeight.w800,
+                  fontSize: 18,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1504,17 +1822,21 @@ class _MetricColumn extends StatelessWidget {
             Flexible(
               child: Text(
                 label,
-                style: AppTypography.caption.copyWith(letterSpacing: 1),
+                style: AppTypography.caption.copyWith(
+                  letterSpacing: 1,
+                  fontSize: 12,
+                  color: AppColors.textSecondary,
+                ),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
             ),
             if (toggleHint != null) ...[
               const SizedBox(width: AppSpacing.xxs),
-              Icon(
-                Icons.sync_rounded,
-                size: 12,
-                color: AppColors.primary.withValues(alpha: 0.7),
+              const Icon(
+                Icons.swap_vert_rounded,
+                size: 14,
+                color: AppColors.primary,
               ),
             ],
           ],
@@ -1523,19 +1845,65 @@ class _MetricColumn extends StatelessWidget {
     );
 
     if (onTap != null) {
-      return InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(AppSpacing.radiusSm),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(
-            horizontal: AppSpacing.xs,
-            vertical: AppSpacing.xxs,
+      return Semantics(
+        button: true,
+        label: 'Cycle pace display mode',
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(AppSpacing.radiusSm),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(
+              minWidth: AppSpacing.minTouchTarget,
+              minHeight: AppSpacing.minTouchTarget,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.xs,
+                vertical: AppSpacing.xxs,
+              ),
+              child: content,
+            ),
           ),
-          child: content,
         ),
       );
     }
     return content;
+  }
+}
+
+class _LabeledControl extends StatelessWidget {
+  final String caption;
+  final Color captionColor;
+  final Widget child;
+
+  const _LabeledControl({
+    required this.caption,
+    this.captionColor = AppColors.textSecondary,
+    required this.child,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox(
+          height: 80,
+          child: Center(child: child),
+        ),
+        const SizedBox(height: AppSpacing.xxs),
+        Text(
+          caption,
+          style: TextStyle(
+            color: captionColor,
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+          ),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+      ],
+    );
   }
 }
 
@@ -1588,16 +1956,19 @@ class _CircleButton extends StatelessWidget {
   }
 }
 
-/// Hold-to-stop or Tap-to-Finish button.
-/// When paused: single tap opens quick finish modal.
-/// When active: hold for 1.2s to stop, or single tap opens quick finish modal.
+/// Immediate-response Hold-to-stop (when running) or Tap-to-Finish (when paused) control.
+/// Starts the progress ring immediately on [onTapDown] with zero 500ms dead zone.
 class _HoldToStopButton extends StatefulWidget {
   final bool isPaused;
+  final bool isBusy;
+  final VoidCallback onResume;
   final VoidCallback onStopped;
   final VoidCallback? onDiscard;
 
   const _HoldToStopButton({
     required this.isPaused,
+    required this.isBusy,
+    required this.onResume,
     required this.onStopped,
     this.onDiscard,
   });
@@ -1609,6 +1980,9 @@ class _HoldToStopButton extends StatefulWidget {
 class _HoldToStopButtonState extends State<_HoldToStopButton>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
+  Timer? _hintTimer;
+  bool _showHoldHint = false;
+  bool _completedTriggered = false;
 
   @override
   void initState() {
@@ -1618,7 +1992,9 @@ class _HoldToStopButtonState extends State<_HoldToStopButton>
       duration: const Duration(milliseconds: 1200),
     );
     _controller.addStatusListener((status) {
-      if (status == AnimationStatus.completed) {
+      if (status == AnimationStatus.completed && !_completedTriggered) {
+        _completedTriggered = true;
+        HapticFeedback.heavyImpact();
         widget.onStopped();
       }
     });
@@ -1626,23 +2002,54 @@ class _HoldToStopButtonState extends State<_HoldToStopButton>
 
   @override
   void dispose() {
+    _hintTimer?.cancel();
     _controller.dispose();
     super.dispose();
   }
 
+  void _handleHoldDown() {
+    if (widget.isBusy || _completedTriggered) return;
+    _hintTimer?.cancel();
+    if (_showHoldHint) {
+      setState(() => _showHoldHint = false);
+    }
+    HapticFeedback.mediumImpact();
+    _controller.forward();
+  }
+
+  void _handleHoldEarlyRelease() {
+    if (_completedTriggered || _controller.status == AnimationStatus.completed) {
+      return;
+    }
+    if (_controller.value > 0) {
+      _controller.reverse();
+    }
+    _hintTimer?.cancel();
+    setState(() => _showHoldHint = true);
+    _hintTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted) {
+        setState(() => _showHoldHint = false);
+      }
+    });
+  }
+
   void _showFinishConfirmationDialog(BuildContext context) {
+    if (widget.isBusy) return;
     showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: AppColors.surfaceElevated,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(AppSpacing.radiusXl)),
+        borderRadius:
+            BorderRadius.vertical(top: Radius.circular(AppSpacing.radiusXl)),
       ),
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.all(AppSpacing.lg),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(AppSpacing.lg),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
             const Text(
               'Finish Run?',
               style: TextStyle(
@@ -1662,21 +2069,22 @@ class _HoldToStopButtonState extends State<_HoldToStopButton>
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: AppSpacing.lg),
-            ElevatedButton(
+            ElevatedButton.icon(
               onPressed: () {
                 Navigator.of(ctx).pop();
                 widget.onStopped();
               },
+              icon: const Icon(Icons.check_circle_rounded, size: 20),
               style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.dangerFill,
-                foregroundColor: Colors.white,
+                backgroundColor: AppColors.primary,
+                foregroundColor: AppColors.onPrimary,
                 minimumSize: const Size.fromHeight(AppSpacing.minTouchTarget),
                 padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
                 ),
               ),
-              child: const Text(
+              label: const Text(
                 'FINISH & SAVE RUN',
                 style: TextStyle(
                   fontWeight: FontWeight.w900,
@@ -1686,24 +2094,30 @@ class _HoldToStopButtonState extends State<_HoldToStopButton>
               ),
             ),
             const SizedBox(height: AppSpacing.sm),
-            OutlinedButton(
-              onPressed: () => Navigator.of(ctx).pop(),
+            OutlinedButton.icon(
+              onPressed: () {
+                Navigator.of(ctx).pop();
+                if (widget.isPaused) {
+                  widget.onResume();
+                }
+              },
+              icon: const Icon(Icons.play_arrow_rounded, size: 20),
               style: OutlinedButton.styleFrom(
                 foregroundColor: AppColors.textPrimary,
-                side: const BorderSide(color: AppColors.surfaceBorder),
+                side: const BorderSide(color: AppColors.surfaceBorderLight),
                 minimumSize: const Size.fromHeight(AppSpacing.minTouchTarget),
                 padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
                 ),
               ),
-              child: const Text(
+              label: const Text(
                 'RESUME RUN',
                 style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
               ),
             ),
             const SizedBox(height: AppSpacing.sm),
-            TextButton.icon(
+            OutlinedButton.icon(
               onPressed: () {
                 Navigator.of(ctx).pop();
                 _showDiscardConfirmationDialog(context);
@@ -1717,19 +2131,26 @@ class _HoldToStopButtonState extends State<_HoldToStopButton>
                 'DISCARD RUN',
                 style: TextStyle(
                   color: AppColors.dangerText,
-                  fontWeight: FontWeight.w700,
+                  fontWeight: FontWeight.w800,
                   fontSize: 14,
                   letterSpacing: 0.5,
                 ),
               ),
-              style: TextButton.styleFrom(
+              style: OutlinedButton.styleFrom(
+                side: BorderSide(
+                  color: AppColors.dangerFill.withValues(alpha: 0.7),
+                ),
                 minimumSize: const Size.fromHeight(AppSpacing.minTouchTarget),
                 padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
+                ),
               ),
             ),
             const SizedBox(height: AppSpacing.xs),
           ],
         ),
+      ),
       ),
     );
   }
@@ -1760,6 +2181,9 @@ class _HoldToStopButtonState extends State<_HoldToStopButton>
         ),
         actions: [
           TextButton(
+            style: TextButton.styleFrom(
+              minimumSize: const Size(112, AppSpacing.minTouchTarget),
+            ),
             onPressed: () => Navigator.of(dialogCtx).pop(),
             child: const Text(
               'KEEP RUNNING',
@@ -1777,6 +2201,7 @@ class _HoldToStopButtonState extends State<_HoldToStopButton>
             style: ElevatedButton.styleFrom(
               backgroundColor: AppColors.dangerFill,
               foregroundColor: Colors.white,
+              minimumSize: const Size(112, AppSpacing.minTouchTarget),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(AppSpacing.radiusSm),
               ),
@@ -1794,31 +2219,37 @@ class _HoldToStopButtonState extends State<_HoldToStopButton>
   @override
   Widget build(BuildContext context) {
     if (widget.isPaused) {
-      return Semantics(
-        button: true,
-        label: 'Finish run',
-        hint: 'Double tap to save or discard this run',
-        child: BouncyPressable(
-          onTap: () => _showFinishConfirmationDialog(context),
-          child: Container(
-            width: 72,
-            height: 72,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: AppColors.dangerFill,
-              boxShadow: [
-                BoxShadow(
-                  color: AppColors.dangerFill.withValues(alpha: 0.45),
-                  blurRadius: 16,
-                  offset: const Offset(0, 4),
+      return _LabeledControl(
+        caption: 'Finish',
+        captionColor: AppColors.primary,
+        child: Semantics(
+          button: true,
+          label: 'Finish run',
+          hint: 'Double tap to save, resume, or discard this run',
+          child: BouncyPressable(
+            onTap: widget.isBusy
+                ? null
+                : () => _showFinishConfirmationDialog(context),
+            child: Container(
+              width: 72,
+              height: 72,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: AppColors.primary,
+                boxShadow: [
+                  BoxShadow(
+                    color: AppColors.primary.withValues(alpha: 0.35),
+                    blurRadius: 16,
+                    offset: const Offset(0, 4),
+                  ),
+                ],
+              ),
+              child: const Center(
+                child: Icon(
+                  Icons.stop_rounded,
+                  color: AppColors.onPrimary,
+                  size: 34,
                 ),
-              ],
-            ),
-            child: const Center(
-              child: Icon(
-                Icons.stop_rounded,
-                color: Colors.white,
-                size: 34,
               ),
             ),
           ),
@@ -1826,47 +2257,57 @@ class _HoldToStopButtonState extends State<_HoldToStopButton>
       );
     }
 
-    return Semantics(
-      button: true,
-      label: 'Stop run',
-      hint: 'Double tap for finish options, or hold to stop immediately',
-      child: GestureDetector(
-        onTap: () => _showFinishConfirmationDialog(context),
-        onLongPressStart: (_) => _controller.forward(),
-        onLongPressEnd: (_) => _controller.reverse(),
-        onLongPressCancel: () => _controller.reverse(),
-        child: AnimatedBuilder(
-          animation: _controller,
-          builder: (context, child) => Stack(
-            alignment: Alignment.center,
-            children: [
-              SizedBox(
-                width: 80,
-                height: 80,
-                child: CircularProgressIndicator(
-                  value: _controller.value,
-                  strokeWidth: 4,
-                  backgroundColor: AppColors.surfaceBorder,
-                  valueColor:
-                      const AlwaysStoppedAnimation<Color>(AppColors.dangerFill),
+    return _LabeledControl(
+      caption: _showHoldHint ? 'Hold to stop' : 'Hold',
+      captionColor: _showHoldHint ? AppColors.dangerText : AppColors.textSecondary,
+      child: Semantics(
+        button: true,
+        label: 'Hold to stop run',
+        hint: 'Press and hold for 1.2 seconds to finish your run',
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapDown: (_) => _handleHoldDown(),
+          onTapUp: (_) => _handleHoldEarlyRelease(),
+          onTapCancel: _handleHoldEarlyRelease,
+          child: AnimatedBuilder(
+            animation: _controller,
+            builder: (context, child) => Stack(
+              alignment: Alignment.center,
+              children: [
+                SizedBox(
+                  width: 80,
+                  height: 80,
+                  child: CircularProgressIndicator(
+                    value: _controller.value,
+                    strokeWidth: 4.5,
+                    backgroundColor:
+                        AppColors.dangerText.withValues(alpha: 0.25),
+                    valueColor: const AlwaysStoppedAnimation<Color>(
+                      AppColors.dangerText,
+                    ),
+                  ),
                 ),
-              ),
-              Container(
-                width: 64,
-                height: 64,
-                decoration: const BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: AppColors.surfaceElevated,
+                Container(
+                  width: 64,
+                  height: 64,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: AppColors.surfaceElevated,
+                    border: Border.all(
+                      color: AppColors.dangerText.withValues(
+                        alpha: _controller.value > 0 ? 0.95 : 0.55,
+                      ),
+                      width: 1.5,
+                    ),
+                  ),
+                  child: const Icon(
+                    Icons.stop_rounded,
+                    color: AppColors.dangerText,
+                    size: 28,
+                  ),
                 ),
-                child: Icon(
-                  Icons.stop_rounded,
-                  color: _controller.value > 0
-                      ? AppColors.dangerText
-                      : AppColors.textSecondary,
-                  size: 28,
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -1877,7 +2318,13 @@ class _HoldToStopButtonState extends State<_HoldToStopButton>
 class _MiniStat extends StatelessWidget {
   final String label;
   final String value;
-  const _MiniStat({required this.label, required this.value});
+  final bool showSwapIcon;
+
+  const _MiniStat({
+    required this.label,
+    required this.value,
+    this.showSwapIcon = false,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -1885,23 +2332,38 @@ class _MiniStat extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          label,
-          style: const TextStyle(
-            fontSize: 9,
-            fontWeight: FontWeight.w700,
-            color: AppColors.textSecondary,
-            letterSpacing: 0.8,
-          ),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: Text(
+                label,
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.textSecondary,
+                  letterSpacing: 0.6,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            if (showSwapIcon) ...[
+              const SizedBox(width: 2),
+              const Icon(
+                Icons.swap_vert_rounded,
+                size: 13,
+                color: AppColors.primary,
+              ),
+            ],
+          ],
         ),
         FittedBox(
           fit: BoxFit.scaleDown,
           child: Text(
             value,
             style: const TextStyle(
-              fontSize: 16,
+              fontSize: 20,
               fontWeight: FontWeight.w900,
               color: AppColors.textPrimary,
               fontFeatures: [FontFeature.tabularFigures()],
@@ -1914,6 +2376,51 @@ class _MiniStat extends StatelessWidget {
 }
 
 // ── Banners ────────────────────────────────────────────────────────────────────
+
+class _PauseStatusBanner extends StatelessWidget {
+  final bool isAutoPaused;
+  const _PauseStatusBanner({required this.isAutoPaused});
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      liveRegion: true,
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.md,
+          vertical: AppSpacing.xs,
+        ),
+        color: AppColors.warning.withValues(alpha: 0.18),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const Icon(
+              Icons.pause_circle_filled_rounded,
+              color: AppColors.warning,
+              size: 16,
+            ),
+            const SizedBox(width: AppSpacing.xs),
+            Flexible(
+              child: Text(
+                isAutoPaused
+                    ? 'AUTO-PAUSED — Resume moving to continue'
+                    : 'MANUAL PAUSE — Tap Resume or Finish',
+                style: AppTypography.caption.copyWith(
+                  color: AppColors.warning,
+                  fontWeight: FontWeight.w800,
+                  fontSize: 12,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
 
 class _AccuracyBanner extends StatelessWidget {
   final double accuracyMeters;
@@ -1939,7 +2446,10 @@ class _AccuracyBanner extends StatelessWidget {
           Expanded(
             child: Text(
               'Weak signal (±${accuracyMeters.toStringAsFixed(0)}m) — tall buildings nearby',
-              style: AppTypography.caption.copyWith(color: AppColors.warning),
+              style: AppTypography.caption.copyWith(
+                color: AppColors.warning,
+                fontSize: 12,
+              ),
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
             ),
@@ -1976,6 +2486,7 @@ class _ErrorBanner extends StatelessWidget {
                 style: AppTypography.caption.copyWith(
                   color: AppColors.dangerText,
                   fontWeight: FontWeight.w600,
+                  fontSize: 12,
                 ),
               ),
             ),
@@ -2018,16 +2529,80 @@ class _ErrorBanner extends StatelessWidget {
 
 class _InterruptedRunCard extends StatelessWidget {
   final Map<String, dynamic> runData;
+  final bool isBusy;
   final VoidCallback onResume;
   final VoidCallback onSave;
   final VoidCallback onDiscard;
 
   const _InterruptedRunCard({
     required this.runData,
+    required this.isBusy,
     required this.onResume,
     required this.onSave,
     required this.onDiscard,
   });
+
+  void _confirmDiscardInterrupted(BuildContext context) {
+    if (isBusy) return;
+    showDialog<void>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        backgroundColor: AppColors.surfaceElevated,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppSpacing.radiusLg),
+          side: const BorderSide(color: AppColors.surfaceBorder),
+        ),
+        title: const Text(
+          'Discard Interrupted Run?',
+          style: TextStyle(
+            color: AppColors.textPrimary,
+            fontWeight: FontWeight.w900,
+            fontSize: 18,
+          ),
+        ),
+        content: const Text(
+          'This will permanently delete the saved telemetry from your interrupted session.',
+          style: TextStyle(
+            color: AppColors.textSecondary,
+            fontSize: 14,
+          ),
+        ),
+        actions: [
+          TextButton(
+            style: TextButton.styleFrom(
+              minimumSize: const Size(112, AppSpacing.minTouchTarget),
+            ),
+            onPressed: () => Navigator.of(dialogCtx).pop(),
+            child: const Text(
+              'KEEP',
+              style: TextStyle(
+                color: AppColors.textSecondary,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.dangerFill,
+              foregroundColor: Colors.white,
+              minimumSize: const Size(112, AppSpacing.minTouchTarget),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(AppSpacing.radiusSm),
+              ),
+            ),
+            onPressed: () {
+              Navigator.of(dialogCtx).pop();
+              onDiscard();
+            },
+            child: const Text(
+              'DISCARD',
+              style: TextStyle(fontWeight: FontWeight.w800),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -2065,19 +2640,23 @@ class _InterruptedRunCard extends StatelessWidget {
               ),
               IconButton(
                 icon: const Icon(
-                  Icons.close_rounded,
-                  color: AppColors.textSecondary,
-                  size: 20,
+                  Icons.delete_outline_rounded,
+                  color: AppColors.dangerText,
+                  size: 22,
                 ),
-                tooltip: 'Discard',
-                onPressed: onDiscard,
+                tooltip: 'Discard Interrupted Run',
+                onPressed: isBusy ? null : () => _confirmDiscardInterrupted(context),
               ),
             ],
           ),
           const SizedBox(height: AppSpacing.xxs),
           Text(
             '${distKm.toStringAsFixed(2)} km · ${GeoMath.formatDuration(movingSec)} · Saved safely on this device',
-            style: AppTypography.caption.copyWith(color: AppColors.textSecondary),
+            style: AppTypography.caption.copyWith(
+              color: AppColors.textSecondary,
+              fontSize: 12,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
           ),
           const SizedBox(height: AppSpacing.sm),
           Row(
@@ -2090,7 +2669,7 @@ class _InterruptedRunCard extends StatelessWidget {
                     minimumSize: const Size.fromHeight(AppSpacing.minTouchTarget),
                     padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
                   ),
-                  onPressed: onResume,
+                  onPressed: isBusy ? null : onResume,
                   child: const Text(
                     'RESUME RUN',
                     style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
@@ -2105,7 +2684,7 @@ class _InterruptedRunCard extends StatelessWidget {
                     minimumSize: const Size.fromHeight(AppSpacing.minTouchTarget),
                     padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
                   ),
-                  onPressed: onSave,
+                  onPressed: isBusy ? null : onSave,
                   child: const Text(
                     'FINISH & SAVE',
                     style: TextStyle(
@@ -2166,15 +2745,16 @@ class _HudModeTab extends StatelessWidget {
                 children: [
                   Icon(
                     icon,
-                    size: 13,
-                    color:
-                        isSelected ? AppColors.onPrimary : AppColors.textSecondary,
+                    size: 14,
+                    color: isSelected
+                        ? AppColors.onPrimary
+                        : AppColors.textSecondary,
                   ),
                   const SizedBox(width: AppSpacing.xxs),
                   Text(
                     label,
                     style: TextStyle(
-                      fontSize: 10,
+                      fontSize: 12,
                       fontWeight: FontWeight.w900,
                       color: isSelected
                           ? AppColors.onPrimary

@@ -55,6 +55,19 @@ class InMemoryAuthRepository implements IAuthRepository {
   }
 
   @override
+  Future<void> sendPasswordResetEmail(String email) async {
+    if (email.isEmpty) {
+      throw const AuthFailureException('Email cannot be empty.');
+    }
+  }
+
+  @override
+  Future<void> deleteAccount({String? currentPassword}) async {
+    _currentUser = null;
+    _controller.add(null);
+  }
+
+  @override
   Future<void> signOut() async {
     _currentUser = null;
     _controller.add(null);

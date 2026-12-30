@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:blee/core/theme/app_theme.dart';
 import 'package:blee/features/auth/data/auth_repository.dart';
 import 'package:blee/features/auth/domain/user_entity.dart';
@@ -9,6 +10,8 @@ import 'package:blee/features/auth/domain/profile_entity.dart';
 import 'package:blee/features/auth/presentation/auth_providers.dart';
 import 'package:blee/features/auth/presentation/login_screen.dart';
 import 'package:blee/features/home/presentation/home_screen.dart';
+import 'package:blee/features/tracking/data/gps_repository.dart';
+import 'qa_harness/test_harness_models.dart';
 
 class MockAuthRepository implements IAuthRepository {
   final _controller = StreamController<UserEntity?>.broadcast();
@@ -54,6 +57,14 @@ class MockAuthRepository implements IAuthRepository {
   }
 
   @override
+  Future<void> sendPasswordResetEmail(String email) async {}
+
+  @override
+  Future<void> deleteAccount({String? currentPassword}) async {
+    emitUser(null);
+  }
+
+  @override
   Future<void> signOut() async {
     emitUser(null);
   }
@@ -66,13 +77,17 @@ class MockAuthRepository implements IAuthRepository {
 void main() {
   group('Blee App Tests', () {
     late MockAuthRepository mockAuthRepository;
+    late InMemoryGpsRepository mockGpsRepository;
 
     setUp(() {
+      SharedPreferences.setMockInitialValues({});
       mockAuthRepository = MockAuthRepository();
+      mockGpsRepository = InMemoryGpsRepository();
     });
 
-    tearDown(() {
+    tearDown(() async {
       mockAuthRepository.dispose();
+      await mockGpsRepository.dispose();
     });
 
     testWidgets('Renders LoginScreen with branding and guest option', (tester) async {
@@ -114,6 +129,7 @@ void main() {
         ProviderScope(
           overrides: [
             authRepositoryProvider.overrideWithValue(mockAuthRepository),
+            gpsRepositoryProvider.overrideWithValue(mockGpsRepository),
             authStateProvider.overrideWith((ref) => Stream.value(user)),
             currentProfileProvider.overrideWith((ref) => Stream.value(profile)),
           ],

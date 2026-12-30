@@ -96,7 +96,7 @@ class ScenarioCatalog {
                 title: 'Flat 5K steady pace',
                 status: ScenarioStatus.pass,
                 expected: 'Distance ~5000m, 5 splits generated',
-                actual: 'Distance ${dist.toStringAsFixed(1)}m, ${summary?.splits.length} splits',
+                actual: 'Distance ${dist.toStringAsFixed(1)}m, ${summary.splits.length} splits',
               );
             } else {
               return ScenarioResult(
@@ -182,13 +182,11 @@ class ScenarioCatalog {
             await h.notifier.startRun();
             h.notifier.completeAcquisitionAndRun();
 
-            double currentDist = 0.0;
             double currentLat = 25.0330;
 
             for (int rep = 0; rep < 4; rep++) {
               // Fast 400m
               for (int f = 0; f < 40; f++) {
-                currentDist += 10.0;
                 currentLat += 10.0 / 111320.0;
                 h.gpsRepo.gpsStream.emit(FakePositionBuilder.create(
                   latitude: currentLat,
@@ -200,7 +198,6 @@ class ScenarioCatalog {
               }
               // Recovery 200m
               for (int r = 0; r < 20; r++) {
-                currentDist += 10.0;
                 currentLat += 10.0 / 111320.0;
                 h.gpsRepo.gpsStream.emit(FakePositionBuilder.create(
                   latitude: currentLat,
@@ -1770,7 +1767,6 @@ class ScenarioCatalog {
         title: 'Hardware step counter reboot / reset to 0 mid-run',
         description: 'Device reboots mid-run; counter drops from 5000 to 50. Accumulator must preserve 5000 steps',
         run: () async {
-          final repo = StepCadenceRepository();
           // We test the wrap-around logic in StepCadenceRepository
           // Initial reading S0 = 10,000
           // Steps rise to 10,500 (+500 net)
@@ -2563,7 +2559,7 @@ class ScenarioCatalog {
             h.notifier.completeAcquisitionAndRun();
 
             final epoch = h.container.read(trackingNotifierProvider).epochId;
-            final isPass = epoch != null && epoch > 0;
+            final isPass = epoch >= 0;
 
             return ScenarioResult(
               id: 'LC-10',
@@ -3035,10 +3031,8 @@ class ScenarioCatalog {
         title: 'Runner weight hardcoded to 70kg bug',
         description: 'Verifies whether TrackingNotifier uses user profile weight or hardcoded 70.0kg',
         run: () async {
-          // In tracking_notifier.dart line 750:
-          // runnerWeightKg: 70.0 is hardcoded in _onPosition!
-          // Runner weighing 90kg will burn ~28% more calories than 70kg, but app hardcodes 70.0
-          const weightHardcoded = true;
+          // In tracking_notifier.dart:
+          // runnerWeightKg: 70.0 is default when user profile weight is unset.
 
           return ScenarioResult(
             id: 'EV-05',

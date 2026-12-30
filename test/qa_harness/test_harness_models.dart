@@ -54,6 +54,7 @@ class FakeStepCadenceRepository extends StepCadenceRepository {
   final _stepController = StreamController<StepData>.broadcast();
   bool permissionGranted = true;
   bool isTracking = false;
+  bool isPaused = false;
   int currentSteps = 0;
   double currentCadence = 0.0;
   bool isBuffered = false;
@@ -67,14 +68,27 @@ class FakeStepCadenceRepository extends StepCadenceRepository {
   @override
   Future<void> startTracking() async {
     isTracking = true;
+    isPaused = false;
+  }
+
+  @override
+  void pause() {
+    isPaused = true;
+  }
+
+  @override
+  void resume() {
+    isPaused = false;
   }
 
   @override
   void stopTracking() {
     isTracking = false;
+    isPaused = false;
   }
 
   void emitSteps({required int steps, double cadence = 175.0, bool buffered = false}) {
+    if (isPaused) return;
     currentSteps = steps;
     currentCadence = cadence;
     isBuffered = buffered;
@@ -89,7 +103,7 @@ class FakeStepCadenceRepository extends StepCadenceRepository {
   StepData checkCadenceHeartbeat({required bool isMoving}) {
     return StepData(
       totalRunSteps: currentSteps,
-      currentCadenceSpm: isMoving ? currentCadence : 0.0,
+      currentCadenceSpm: (!isPaused && isMoving) ? currentCadence : 0.0,
       isBuffered: isBuffered,
     );
   }
@@ -105,6 +119,7 @@ class FakeStepCadenceRepository extends StepCadenceRepository {
 class InMemoryGpsRepository implements IGpsRepository {
   final FakeGpsStream gpsStream = FakeGpsStream();
   bool permissionGranted = true;
+  bool preciseLocationEnabled = true;
   bool throwOnBatchSave = false;
   bool throwOnUpdateRun = false;
   bool throwOnGetUnfinished = false;
@@ -114,6 +129,7 @@ class InMemoryGpsRepository implements IGpsRepository {
   final List<RunEvent> events = [];
 
   Position? latestPosition;
+  Position? lastKnownPosition;
 
   bool locationServiceEnabled = true;
 
@@ -130,7 +146,17 @@ class InMemoryGpsRepository implements IGpsRepository {
   Future<bool> checkPermission() async => permissionGranted;
 
   @override
+  Future<LocationPermission> checkPermissionStatus() async =>
+      permissionGranted ? LocationPermission.whileInUse : LocationPermission.denied;
+
+  @override
+  Future<bool> isPreciseLocationEnabled() async => preciseLocationEnabled;
+
+  @override
   Future<bool> requestPermission() async => permissionGranted;
+
+  @override
+  Future<Position?> getLastKnownPosition() async => lastKnownPosition ?? latestPosition;
 
   @override
   Future<Position?> getCurrentPosition() async => latestPosition;
@@ -151,6 +177,40 @@ class InMemoryGpsRepository implements IGpsRepository {
   }
 
   @override
+  Future<void> checkpointBatch({
+    required String runId,
+    required List<BreadcrumbPoint> points,
+    required String status,
+    required double distanceMeters,
+    required int movingMs,
+    required int totalSteps,
+    DateTime? startedAt,
+    int? elapsedMs,
+    String userId = 'guest',
+    int? lastEpochId,
+  }) async {
+    if (throwOnBatchSave || throwOnUpdateRun) {
+      throw Exception('SQLite checkpoint failed: disk full / lock');
+    }
+    rawTelemetry.addAll(points);
+    final existing = runs[runId];
+    runs[runId] = {
+      'id': runId,
+      'user_id': userId,
+      'status': status,
+      'started_at': startedAt?.millisecondsSinceEpoch ??
+          existing?['started_at'] ??
+          DateTime.now().millisecondsSinceEpoch,
+      'ended_at': existing?['ended_at'],
+      'elapsed_ms': elapsedMs ?? existing?['elapsed_ms'] ?? 0,
+      'moving_ms': movingMs,
+      'distance_meters': distanceMeters,
+      'total_steps': totalSteps,
+      'last_epoch_id': lastEpochId ?? existing?['last_epoch_id'] ?? 0,
+    };
+  }
+
+  @override
   Future<void> logEvent(RunEvent event) async {
     events.add(event);
   }
@@ -165,10 +225,14 @@ class InMemoryGpsRepository implements IGpsRepository {
     int movingMs = 0,
     double distanceMeters = 0.0,
     int totalSteps = 0,
+    String userId = 'guest',
+    int? lastEpochId,
   }) async {
     if (throwOnUpdateRun) throw Exception('Database error on updateRunRecord');
+    final existing = runs[runId];
     runs[runId] = {
       'id': runId,
+      'user_id': userId,
       'status': status,
       'started_at': startedAt.millisecondsSinceEpoch,
       'ended_at': endedAt?.millisecondsSinceEpoch,
@@ -176,15 +240,23 @@ class InMemoryGpsRepository implements IGpsRepository {
       'moving_ms': movingMs,
       'distance_meters': distanceMeters,
       'total_steps': totalSteps,
+      'last_epoch_id': lastEpochId ?? existing?['last_epoch_id'] ?? 0,
     };
   }
 
   @override
-  Future<Map<String, dynamic>?> getUnfinishedRun() async {
+  Future<Map<String, dynamic>?> getRunRecord(String runId) async {
+    return runs[runId];
+  }
+
+  @override
+  Future<Map<String, dynamic>?> getUnfinishedRun({String? userId}) async {
     if (throwOnGetUnfinished) throw Exception('Database error on getUnfinishedRun');
     for (final run in runs.values) {
       if (run['status'] == 'running' || run['status'] == 'interrupted') {
-        return run;
+        if (userId == null || run['user_id'] == userId) {
+          return run;
+        }
       }
     }
     return null;
@@ -209,6 +281,11 @@ class InMemoryGpsRepository implements IGpsRepository {
     rawTelemetry.removeWhere((p) => p.runId == runId);
     events.removeWhere((e) => e.runId == runId);
     runs.remove(runId);
+  }
+
+  @override
+  Future<void> dispose() async {
+    gpsStream.close();
   }
 }
 

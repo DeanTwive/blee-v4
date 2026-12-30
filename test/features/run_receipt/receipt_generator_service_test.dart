@@ -16,7 +16,7 @@ void main() {
       expect(route.points, isEmpty);
     });
 
-    test('normalizeRoute centers single point', () {
+    test('normalizeRoute centers single point when privacyTrimMeters is 0 and masks by default', () {
       final breadcrumbs = [
         BreadcrumbPoint(
           runId: 'r1',
@@ -27,19 +27,29 @@ void main() {
         ),
       ];
 
-      final route = ReceiptGeneratorService.normalizeRoute(
+      // Default 200m privacy masking hides short/single-point routes
+      final masked = ReceiptGeneratorService.normalizeRoute(
         breadcrumbs,
         width: 300,
         height: 200,
       );
+      expect(masked.isEmpty, isTrue);
 
-      expect(route.points.length, 1);
-      expect(route.points.first.dx, 150.0);
-      expect(route.points.first.dy, 100.0);
-      expect(route.hasPath, isFalse);
+      // With privacyTrimMeters: 0, single point is centered on canvas
+      final unmasked = ReceiptGeneratorService.normalizeRoute(
+        breadcrumbs,
+        width: 300,
+        height: 200,
+        privacyTrimMeters: 0,
+      );
+
+      expect(unmasked.points.length, 1);
+      expect(unmasked.points.first.dx, 150.0);
+      expect(unmasked.points.first.dy, 100.0);
+      expect(unmasked.hasPath, isFalse);
     });
 
-    test('normalizeRoute fits multi-point route within padding and bounds', () {
+    test('normalizeRoute fits multi-point route within padding and bounds with privacyTrimMeters: 0', () {
       final now = DateTime.now();
       final breadcrumbs = [
         BreadcrumbPoint(
@@ -74,6 +84,7 @@ void main() {
         width: width,
         height: height,
         padding: padding,
+        privacyTrimMeters: 0,
       );
 
       expect(route.hasPath, isTrue);
@@ -92,7 +103,7 @@ void main() {
       expect(route.points[2].dx, greaterThan(route.points[1].dx));
     });
 
-    test('normalizeRouteAsync produces valid route', () async {
+    test('normalizeRouteAsync trims 200m by default and preserves full route when privacyTrimMeters is 0', () async {
       final now = DateTime.now();
       final breadcrumbs = List.generate(
         60,
@@ -105,14 +116,27 @@ void main() {
         ),
       );
 
-      final route = await ReceiptGeneratorService.normalizeRouteAsync(
+      // Default 200m privacy trimming trims start & end segments (~155m per step => 2 pts each end)
+      final maskedRoute = await ReceiptGeneratorService.normalizeRouteAsync(
         breadcrumbs,
         width: 320,
         height: 200,
       );
 
-      expect(route.points.length, 60);
-      expect(route.hasPath, isTrue);
+      expect(maskedRoute.hasPath, isTrue);
+      expect(maskedRoute.points.length, lessThan(60));
+      expect(maskedRoute.points.length, 56);
+
+      // Full unmasked route when privacyTrimMeters: 0
+      final unmaskedRoute = await ReceiptGeneratorService.normalizeRouteAsync(
+        breadcrumbs,
+        width: 320,
+        height: 200,
+        privacyTrimMeters: 0,
+      );
+
+      expect(unmaskedRoute.points.length, 60);
+      expect(unmaskedRoute.hasPath, isTrue);
     });
   });
 }

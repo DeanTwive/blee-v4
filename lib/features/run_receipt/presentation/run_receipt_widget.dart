@@ -1,37 +1,54 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:screenshot/screenshot.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../core/constants/app_spacing.dart';
+import '../../../core/services/privacy_zone_service.dart';
 import '../../../core/utils/geo_math.dart';
 import '../../auth/domain/profile_entity.dart';
 import '../../auth/presentation/auth_providers.dart';
 import '../../tracking/domain/run_summary_entity.dart';
-import '../domain/receipt_generator_service.dart';
 import 'run_receipt_notifier.dart';
 
 /// The shareable Run Receipt card — rendered both on-screen and captured for sharing.
 class RunReceiptWidget extends ConsumerWidget {
   final RunSummaryEntity summary;
   final ScreenshotController? controller;
+  final bool hidePace;
+  final bool showCalories;
 
   const RunReceiptWidget({
     super.key,
     required this.summary,
     this.controller,
+    this.hidePace = false,
+    this.showCalories = true,
   });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final profile = ref.watch(currentProfileProvider).value;
-    final activeController =
-        controller ?? ref.read(runReceiptNotifierProvider.notifier).screenshotController;
+    final activeController = controller ??
+        ref.read(runReceiptNotifierProvider.notifier).screenshotController;
     final tierColor = switch (profile?.tier ?? 'pacer') {
       'strider' => AppColors.primary,
-      'elite' => AppColors.safetyOrange,
+      'elite' => AppColors.safetyOrangeText,
       _ => AppColors.electricCobaltText,
     };
+
+    final hasValidDistance = summary.distanceKm > 0.01;
+    final avgPaceText = hasValidDistance
+        ? '${GeoMath.formatPace(summary.avgPaceSecondsPerKm)} /km'
+        : '--:--';
+    final effectiveDurationSec = summary.movingSeconds > 0
+        ? summary.movingSeconds
+        : summary.durationSeconds;
+
+    final hasBadges = summary.elevationGainMeters > 0 ||
+        summary.totalSteps > 0 ||
+        (showCalories && summary.estimatedCalories > 0);
 
     return Screenshot(
       controller: activeController,
@@ -61,7 +78,7 @@ class RunReceiptWidget extends ConsumerWidget {
               summary: summary,
             ),
 
-            // ── Route Mini-Map Silhouette (Vector, no raster) ────────────────
+            // ── Route Mini-Map Silhouette (Vector, privacy-masked, cached) ───
             _RouteSilhouette(
               breadcrumbs: summary.breadcrumbs,
               accentColor: tierColor,
@@ -117,7 +134,7 @@ class RunReceiptWidget extends ConsumerWidget {
               ),
             ),
 
-            // ── Stats grid (Always shows Duration, Avg Pace, and RPE Effort) ─
+            // ── Stats grid (Duration, optional Avg Pace, and RPE Effort) ─────
             Padding(
               padding: const EdgeInsets.symmetric(
                 horizontal: AppSpacing.xl,
@@ -126,26 +143,31 @@ class RunReceiptWidget extends ConsumerWidget {
               child: Row(
                 children: [
                   _ReceiptStat(
-                    value: GeoMath.formatDuration(summary.durationSeconds),
-                    label: 'DURATION',
+                    value: GeoMath.formatDuration(effectiveDurationSec),
+                    label: 'MOVING TIME',
                   ),
-                  const _ReceiptDivider(),
-                  _ReceiptStat(
-                    value: GeoMath.formatPace(summary.avgPaceSecondsPerKm),
-                    label: 'AVG PACE',
-                  ),
+                  if (!hidePace) ...[
+                    const _ReceiptDivider(),
+                    _ReceiptStat(
+                      value: avgPaceText,
+                      label: 'AVG PACE',
+                    ),
+                  ],
                   const _ReceiptDivider(),
                   _ReceiptStat(
                     value: summary.rpe != null ? '${summary.rpe} / 10' : '--',
                     label: 'RPE EFFORT',
-                    valueColor: summary.rpe != null ? tierColor : AppColors.textPrimary,
+                    valueColor: summary.rpe != null
+                        ? tierColor
+                        : AppColors.textPrimary,
                   ),
                 ],
               ),
             ),
 
-            // ── Peak KM Callout (Displayed alongside RPE Effort) ──────────────
-            if (summary.peakKmPaceSecondsPerKm != null &&
+            // ── Peak KM Callout (hidden when hidePace is true) ────────────────
+            if (!hidePace &&
+                summary.peakKmPaceSecondsPerKm != null &&
                 summary.peakKmPaceSecondsPerKm! > 0)
               Padding(
                 padding: const EdgeInsets.fromLTRB(
@@ -183,7 +205,7 @@ class RunReceiptWidget extends ConsumerWidget {
                       ),
                       const SizedBox(width: AppSpacing.sm),
                       Text(
-                        GeoMath.formatPace(summary.peakKmPaceSecondsPerKm!),
+                        '${GeoMath.formatPace(summary.peakKmPaceSecondsPerKm!)} /km',
                         style: const TextStyle(
                           fontSize: 16,
                           fontWeight: FontWeight.w900,
@@ -191,7 +213,8 @@ class RunReceiptWidget extends ConsumerWidget {
                           fontFeatures: [FontFeature.tabularFigures()],
                         ),
                       ),
-                      if (summary.peakKmIndex != null && summary.peakKmIndex! > 0) ...[
+                      if (summary.peakKmIndex != null &&
+                          summary.peakKmIndex! > 0) ...[
                         const SizedBox(width: AppSpacing.xs),
                         Text(
                           '· KM ${summary.peakKmIndex}',
@@ -208,9 +231,7 @@ class RunReceiptWidget extends ConsumerWidget {
               ),
 
             // ── Secondary Telemetry Badges ─────────────────────────────────────
-            if (summary.elevationGainMeters > 0 ||
-                summary.totalSteps > 0 ||
-                summary.estimatedCalories > 0)
+            if (hasBadges)
               Padding(
                 padding: const EdgeInsets.fromLTRB(
                   AppSpacing.xl,
@@ -235,11 +256,12 @@ class RunReceiptWidget extends ConsumerWidget {
                         text: '${summary.totalSteps} steps',
                         color: AppColors.textSecondary,
                       ),
-                    if (summary.estimatedCalories > 0)
+                    if (showCalories && summary.estimatedCalories > 0)
                       _ReceiptBadge(
                         icon: Icons.local_fire_department_rounded,
-                        text: '${summary.estimatedCalories.toStringAsFixed(0)} kcal',
-                        color: AppColors.safetyOrange,
+                        text:
+                            '~${summary.estimatedCalories.toStringAsFixed(0)} kcal (70kg est)',
+                        color: AppColors.safetyOrangeText,
                       ),
                   ],
                 ),
@@ -255,6 +277,9 @@ class RunReceiptWidget extends ConsumerWidget {
 }
 
 class _ReceiptHeader extends StatelessWidget {
+  static final DateFormat _headerDateFormat =
+      DateFormat('EEEE, MMM d · h:mm a');
+
   final ProfileEntity? profile;
   final Color tierColor;
   final RunSummaryEntity summary;
@@ -267,7 +292,7 @@ class _ReceiptHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final dateStr = DateFormat('EEEE, MMM d · h:mm a').format(summary.startedAt);
+    final dateStr = _headerDateFormat.format(summary.startedAt.toLocal());
     final name = profile?.displayName ?? 'Runner';
     final tierLabel = profile?.tierLabel ?? 'PACER';
 
@@ -315,7 +340,8 @@ class _ReceiptHeader extends StatelessWidget {
                       decoration: BoxDecoration(
                         color: tierColor.withValues(alpha: 0.15),
                         borderRadius: BorderRadius.circular(AppSpacing.xxs),
-                        border: Border.all(color: tierColor.withValues(alpha: 0.4)),
+                        border:
+                            Border.all(color: tierColor.withValues(alpha: 0.4)),
                       ),
                       child: Text(
                         tierLabel,
@@ -341,6 +367,18 @@ class _ReceiptHeader extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
+                const SizedBox(height: AppSpacing.xxxs),
+                Text(
+                  summary.displayTitle,
+                  style: TextStyle(
+                    color: tierColor,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 14,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: AppSpacing.xxxs),
                 Text(
                   dateStr,
                   style: const TextStyle(
@@ -359,7 +397,7 @@ class _ReceiptHeader extends StatelessWidget {
   }
 }
 
-class _RouteSilhouette extends StatelessWidget {
+class _RouteSilhouette extends StatefulWidget {
   final List<BreadcrumbPoint> breadcrumbs;
   final Color accentColor;
 
@@ -369,9 +407,41 @@ class _RouteSilhouette extends StatelessWidget {
   });
 
   @override
+  State<_RouteSilhouette> createState() => _RouteSilhouetteState();
+}
+
+class _RouteSilhouetteState extends State<_RouteSilhouette> {
+  late List<BreadcrumbPoint> _maskedPoints;
+  late RouteSilhouettePainter _painter;
+
+  @override
+  void initState() {
+    super.initState();
+    _rebuildPainter();
+  }
+
+  @override
+  void didUpdateWidget(covariant _RouteSilhouette oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.breadcrumbs, widget.breadcrumbs) ||
+        oldWidget.breadcrumbs.length != widget.breadcrumbs.length ||
+        oldWidget.accentColor != widget.accentColor) {
+      _rebuildPainter();
+    }
+  }
+
+  void _rebuildPainter() {
+    _maskedPoints = PrivacyZoneService.maskRoute(widget.breadcrumbs);
+    _painter = RouteSilhouettePainter(
+      breadcrumbs: _maskedPoints,
+      strokeColor: widget.accentColor,
+      applyPrivacyMask: false,
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final validPoints = breadcrumbs.where((p) => !p.isRejected).toList();
-    final hasRoute = validPoints.length >= 2;
+    final hasRoute = _maskedPoints.length >= 2;
 
     return Container(
       margin: const EdgeInsets.symmetric(
@@ -390,13 +460,10 @@ class _RouteSilhouette extends StatelessWidget {
       child: ClipRRect(
         borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
         child: hasRoute
-            ? CustomPaint(
-                painter: RouteSilhouettePainter(
-                  breadcrumbs: validPoints,
-                  strokeColor: accentColor,
-                ),
+            ? RepaintBoundary(
+                child: CustomPaint(painter: _painter),
               )
-            : _MinimalBleeEmblem(accentColor: accentColor),
+            : _MinimalBleeEmblem(accentColor: widget.accentColor),
       ),
     );
   }
@@ -429,12 +496,12 @@ class _MinimalBleeEmblem extends StatelessWidget {
           ),
           const SizedBox(height: AppSpacing.xs),
           const Text(
-            'INDOOR / NO GPS ROUTE',
+            'INDOOR / PRIVACY-PROTECTED ROUTE',
             style: TextStyle(
               color: AppColors.textSecondary,
               fontSize: 10,
               fontWeight: FontWeight.w700,
-              letterSpacing: 1.4,
+              letterSpacing: 1.2,
             ),
           ),
         ],
@@ -443,102 +510,174 @@ class _MinimalBleeEmblem extends StatelessWidget {
   }
 }
 
-/// CustomPainter that renders a vector polyline silhouette of the run route.
+/// CustomPainter that renders a gap-segmented vector polyline silhouette of the run route.
+/// Caches normalized [Path] per canvas [Size] and reuses static [Paint] instances.
 class RouteSilhouettePainter extends CustomPainter {
   final List<BreadcrumbPoint> breadcrumbs;
   final Color strokeColor;
+  final bool applyPrivacyMask;
+
+  static final Paint _emptyPaint = Paint()
+    ..color = AppColors.textTertiary.withValues(alpha: 0.4)
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1.5;
+
+  static final Paint _startPaint = Paint()
+    ..color = AppColors.success
+    ..style = PaintingStyle.fill;
+
+  static final Paint _finishPaint = Paint()
+    ..color = AppColors.textPrimary
+    ..style = PaintingStyle.fill;
+
+  final Paint _glowPaint;
+  final Paint _pathPaint;
+  final Paint _finishRingPaint;
+
+  Size? _cachedSize;
+  Path? _cachedPath;
+  Offset? _cachedStart;
+  Offset? _cachedFinish;
+  bool _hasSinglePoint = false;
 
   RouteSilhouettePainter({
     required this.breadcrumbs,
     required this.strokeColor,
-  });
+    this.applyPrivacyMask = true,
+  })  : _glowPaint = Paint()
+          ..color = strokeColor.withValues(alpha: 0.25)
+          ..strokeWidth = 6.0
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round
+          ..style = PaintingStyle.stroke,
+        _pathPaint = Paint()
+          ..color = strokeColor
+          ..strokeWidth = 2.5
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round
+          ..style = PaintingStyle.stroke,
+        _finishRingPaint = Paint()
+          ..color = strokeColor
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.0;
+
+  void _ensureGeometryCache(Size size) {
+    if (_cachedSize == size) return;
+    _cachedSize = size;
+    _cachedPath = null;
+    _cachedStart = null;
+    _cachedFinish = null;
+    _hasSinglePoint = false;
+
+    if (breadcrumbs.isEmpty) return;
+
+    final routePoints = applyPrivacyMask
+        ? PrivacyZoneService.maskRoute(breadcrumbs)
+        : breadcrumbs;
+    if (routePoints.isEmpty) return;
+
+    final segments = PrivacyZoneService.segmentByGaps(routePoints);
+    if (segments.isEmpty) return;
+
+    double minLat = double.infinity;
+    double maxLat = -double.infinity;
+    double minLng = double.infinity;
+    double maxLng = -double.infinity;
+    int totalPoints = 0;
+
+    for (final seg in segments) {
+      for (final p in seg) {
+        if (p.latitude < minLat) minLat = p.latitude;
+        if (p.latitude > maxLat) maxLat = p.latitude;
+        if (p.longitude < minLng) minLng = p.longitude;
+        if (p.longitude > maxLng) maxLng = p.longitude;
+        totalPoints++;
+      }
+    }
+
+    const padding = 16.0;
+    final availableWidth = math.max(1.0, size.width - (padding * 2));
+    final availableHeight = math.max(1.0, size.height - (padding * 2));
+    final dLat = maxLat - minLat;
+    final dLng = maxLng - minLng;
+
+    if (totalPoints < 2 || (dLat == 0 && dLng == 0)) {
+      _hasSinglePoint = true;
+      _cachedStart = Offset(size.width / 2, size.height / 2);
+      return;
+    }
+
+    final scaleX = dLng > 0 ? availableWidth / dLng : double.infinity;
+    final scaleY = dLat > 0 ? availableHeight / dLat : double.infinity;
+    final scale = math.min(scaleX, scaleY);
+
+    final contentWidth = dLng * scale;
+    final contentHeight = dLat * scale;
+    final offsetX = padding + (availableWidth - contentWidth) / 2;
+    final offsetY = padding + (availableHeight - contentHeight) / 2;
+
+    Offset project(BreadcrumbPoint p) => Offset(
+          offsetX + (p.longitude - minLng) * scale,
+          offsetY + (maxLat - p.latitude) * scale,
+        );
+
+    final path = Path();
+    Offset? firstPt;
+    Offset? lastPt;
+
+    for (final seg in segments) {
+      if (seg.isEmpty) continue;
+      final segStart = project(seg.first);
+      firstPt ??= segStart;
+      lastPt = segStart;
+      path.moveTo(segStart.dx, segStart.dy);
+      for (int i = 1; i < seg.length; i++) {
+        final pt = project(seg[i]);
+        path.lineTo(pt.dx, pt.dy);
+        lastPt = pt;
+      }
+    }
+
+    _cachedPath = path;
+    _cachedStart = firstPt;
+    _cachedFinish = lastPt;
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (breadcrumbs.isEmpty) {
-      _paintEmptyState(canvas, size);
+    _ensureGeometryCache(size);
+
+    if (_hasSinglePoint && _cachedStart != null) {
+      canvas.drawCircle(_cachedStart!, 4, _pathPaint..style = PaintingStyle.fill);
+      _pathPaint.style = PaintingStyle.stroke;
       return;
     }
 
-    final normalized = ReceiptGeneratorService.normalizeRoute(
-      breadcrumbs,
-      width: size.width,
-      height: size.height,
-      padding: 16.0,
-    );
-
-    if (!normalized.hasPath) {
-      if (normalized.points.isNotEmpty) {
-        final p = normalized.points.first;
-        final paint = Paint()
-          ..color = strokeColor
-          ..style = PaintingStyle.fill;
-        canvas.drawCircle(p, 4, paint);
-      }
+    final path = _cachedPath;
+    if (path == null) {
+      final center = Offset(size.width / 2, size.height / 2);
+      canvas.drawCircle(center, 12, _emptyPaint);
       return;
     }
 
-    // Glowing path underlay
-    final glowPaint = Paint()
-      ..color = strokeColor.withValues(alpha: 0.25)
-      ..strokeWidth = 6.0
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round
-      ..style = PaintingStyle.stroke;
+    canvas.drawPath(path, _glowPaint);
+    canvas.drawPath(path, _pathPaint);
 
-    // Sharp main route path
-    final pathPaint = Paint()
-      ..color = strokeColor
-      ..strokeWidth = 2.5
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round
-      ..style = PaintingStyle.stroke;
-
-    final path = Path();
-    final first = normalized.points.first;
-    path.moveTo(first.dx, first.dy);
-
-    for (int i = 1; i < normalized.points.length; i++) {
-      final pt = normalized.points[i];
-      path.lineTo(pt.dx, pt.dy);
+    if (_cachedStart != null) {
+      canvas.drawCircle(_cachedStart!, 3.5, _startPaint);
     }
-
-    canvas.drawPath(path, glowPaint);
-    canvas.drawPath(path, pathPaint);
-
-    // Draw Start point (Green dot)
-    final startPaint = Paint()
-      ..color = AppColors.success
-      ..style = PaintingStyle.fill;
-    canvas.drawCircle(first, 3.5, startPaint);
-
-    // Draw Finish point (White dot with accent ring)
-    final last = normalized.points.last;
-    final finishPaint = Paint()
-      ..color = AppColors.textPrimary
-      ..style = PaintingStyle.fill;
-    final finishRing = Paint()
-      ..color = strokeColor
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.0;
-
-    canvas.drawCircle(last, 4.0, finishPaint);
-    canvas.drawCircle(last, 5.5, finishRing);
-  }
-
-  void _paintEmptyState(Canvas canvas, Size size) {
-    final center = Offset(size.width / 2, size.height / 2);
-    final paint = Paint()
-      ..color = AppColors.textTertiary.withValues(alpha: 0.4)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.5;
-    canvas.drawCircle(center, 12, paint);
+    if (_cachedFinish != null) {
+      canvas.drawCircle(_cachedFinish!, 4.0, _finishPaint);
+      canvas.drawCircle(_cachedFinish!, 5.5, _finishRingPaint);
+    }
   }
 
   @override
   bool shouldRepaint(covariant RouteSilhouettePainter oldDelegate) {
-    return oldDelegate.breadcrumbs != breadcrumbs ||
-        oldDelegate.strokeColor != strokeColor;
+    return !identical(oldDelegate.breadcrumbs, breadcrumbs) ||
+        oldDelegate.breadcrumbs.length != breadcrumbs.length ||
+        oldDelegate.strokeColor != strokeColor ||
+        oldDelegate.applyPrivacyMask != applyPrivacyMask;
   }
 }
 
@@ -650,10 +789,10 @@ class _ReceiptFooter extends StatelessWidget {
               ),
               const SizedBox(width: AppSpacing.xs),
               const Text(
-                'blee.run · Identity > Telemetry',
+                'blee.run · Every pace belongs.',
                 style: TextStyle(
-                  color: AppColors.textTertiary,
-                  fontSize: 10,
+                  color: AppColors.textSecondary,
+                  fontSize: 11,
                   fontWeight: FontWeight.w600,
                 ),
               ),
@@ -673,37 +812,22 @@ class _ReceiptBarcode extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final cleanId = runId.replaceAll('-', '');
-    final shortId =
-        runId.length >= 8 ? runId.substring(0, 8) : runId;
-    final bars = <Widget>[];
-
-    for (int i = 0; i < 40; i++) {
-      final charCode = i < cleanId.length ? cleanId.codeUnitAt(i) : i * 7;
-      final width = (charCode % 3) + 1.2;
-      bars.add(
-        Container(
-          width: width,
-          height: 18,
-          margin: const EdgeInsets.symmetric(horizontal: 1.0),
-          color: (charCode % 2 == 0)
-              ? AppColors.textSecondary.withValues(alpha: 0.55)
-              : AppColors.textTertiary.withValues(alpha: 0.3),
-        ),
-      );
-    }
+    final shortId = runId.length >= 8 ? runId.substring(0, 8) : runId;
 
     return Column(
       children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: bars,
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: CustomPaint(
+            size: const Size(180, 18),
+            painter: _BarcodePainter(runId: runId),
+          ),
         ),
         const SizedBox(height: AppSpacing.xxs),
         Text(
           'RUN ID: ${shortId.toUpperCase()}',
           style: const TextStyle(
-            fontSize: 9,
+            fontSize: 10,
             letterSpacing: 2,
             fontFamily: 'monospace',
             color: AppColors.textTertiary,
@@ -712,6 +836,46 @@ class _ReceiptBarcode extends StatelessWidget {
       ],
     );
   }
+}
+
+class _BarcodePainter extends CustomPainter {
+  final String runId;
+
+  static final Paint _evenPaint = Paint()
+    ..color = AppColors.textSecondary.withValues(alpha: 0.55)
+    ..style = PaintingStyle.fill;
+
+  static final Paint _oddPaint = Paint()
+    ..color = AppColors.textTertiary.withValues(alpha: 0.3)
+    ..style = PaintingStyle.fill;
+
+  const _BarcodePainter({required this.runId});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final cleanId = runId.replaceAll('-', '');
+    final widths = List<double>.generate(40, (i) {
+      final charCode = i < cleanId.length ? cleanId.codeUnitAt(i) : i * 7;
+      return (charCode % 3) + 1.2;
+    });
+    const gap = 2.0;
+    final totalWidth = widths.fold<double>(0.0, (a, b) => a + b) + (39 * gap);
+    double x = (size.width - totalWidth) / 2;
+
+    for (int i = 0; i < 40; i++) {
+      final charCode = i < cleanId.length ? cleanId.codeUnitAt(i) : i * 7;
+      final w = widths[i];
+      canvas.drawRect(
+        Rect.fromLTWH(x, 0, w, size.height),
+        (charCode % 2 == 0) ? _evenPaint : _oddPaint,
+      );
+      x += w + gap;
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _BarcodePainter oldDelegate) =>
+      oldDelegate.runId != runId;
 }
 
 class _ReceiptBadge extends StatelessWidget {
@@ -745,10 +909,10 @@ class _ReceiptBadge extends StatelessWidget {
           Text(
             text,
             style: TextStyle(
-              fontSize: 10,
+              fontSize: 11,
               fontWeight: FontWeight.w700,
               color: color,
-              letterSpacing: 0.5,
+              letterSpacing: 0.4,
               fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),

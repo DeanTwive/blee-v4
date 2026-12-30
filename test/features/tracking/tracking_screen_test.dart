@@ -35,7 +35,7 @@ void main() {
 
       expect(find.text('Ready to Run'), findsOneWidget);
       expect(find.text('START RUN'), findsOneWidget);
-      expect(find.text('BGC, Manila'), findsOneWidget);
+      expect(find.text('Locating...'), findsOneWidget);
     });
 
     testWidgets('Renders Acquiring State with pulsing signal indicator', (tester) async {
@@ -57,7 +57,10 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
 
       expect(find.text('Acquiring GPS Signal'), findsOneWidget);
-      expect(find.text('Move outdoors for best accuracy'), findsOneWidget);
+      expect(
+        find.text('Move outdoors with clear sky view for fastest lock'),
+        findsOneWidget,
+      );
     });
 
     testWidgets('Renders Running HUD with metrics and controls', (tester) async {

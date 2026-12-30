@@ -77,7 +77,7 @@ Future<void> main() async {
     try {
       await Supabase.initialize(
         url: supabaseUrl,
-        anonKey: supabaseAnonKey,
+        publishableKey: supabaseAnonKey,
         accessToken: () async {
           if (Firebase.apps.isEmpty) return null;
           try {

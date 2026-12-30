@@ -82,16 +82,16 @@ void main() {
       expect(find.text('KILOMETERS'), findsOneWidget);
 
       // Stats
-      expect(find.text('DURATION'), findsOneWidget);
+      expect(find.text('MOVING TIME'), findsOneWidget);
       expect(find.text('58:32'), findsOneWidget);
       expect(find.text('AVG PACE'), findsOneWidget);
-      expect(find.text('5:44'), findsOneWidget);
+      expect(find.text('5:44 /km'), findsOneWidget);
       expect(find.text('PEAK KM'), findsOneWidget);
-      expect(find.text('4:58'), findsOneWidget);
+      expect(find.text('4:58 /km'), findsOneWidget);
 
       // Footer
-      expect(find.text('BGC, Manila'), findsOneWidget);
-      expect(find.text('blee.app · Identity > Telemetry'), findsOneWidget);
+      expect(find.text('Bonifacio Global City, Taguig'), findsOneWidget);
+      expect(find.text('blee.run · Every pace belongs.'), findsOneWidget);
       expect(find.text('RUN ID: B7C3D2E1'), findsOneWidget);
 
       // CustomPainter route silhouette exists

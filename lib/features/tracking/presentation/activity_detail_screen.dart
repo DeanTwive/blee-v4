@@ -1,22 +1,31 @@
+import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:screenshot/screenshot.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../core/constants/app_spacing.dart';
 import '../../../core/constants/app_typography.dart';
 import '../../../core/router/app_router.dart';
 import '../../../core/utils/crash_reporter.dart';
 import '../../../core/utils/geo_math.dart';
+import '../../../core/utils/local_file_saver.dart';
 import '../../auth/presentation/auth_providers.dart';
+import '../../run_receipt/presentation/run_receipt_notifier.dart';
+import '../../run_receipt/presentation/run_receipt_widget.dart';
+import '../data/gpx_exporter.dart';
 import '../domain/run_history_provider.dart';
 import '../domain/run_summary_entity.dart';
 import 'widgets/strava_run_map.dart';
 import 'widgets/strava_share_dialog.dart';
 
 /// Full-screen Activity Detail Page.
-/// Displays interactive route map, runner profile header, hero metrics,
-/// secondary telemetry grid, and kilometer splits.
+/// Displays interactive route map (or clean empty route state), runner profile header,
+/// hero metrics (with Moving Time), performance telemetry (RPE, Body Check, GAP, Steps),
+/// normalized kilometer splits, Run Receipt / Photo Card sharing, GPX export, and Delete.
 class ActivityDetailScreen extends ConsumerStatefulWidget {
   final RunSummaryEntity run;
   final String runnerName;
@@ -28,12 +37,14 @@ class ActivityDetailScreen extends ConsumerStatefulWidget {
   });
 
   @override
-  ConsumerState<ActivityDetailScreen> createState() => _ActivityDetailScreenState();
+  ConsumerState<ActivityDetailScreen> createState() =>
+      _ActivityDetailScreenState();
 }
 
 class _ActivityDetailScreenState extends ConsumerState<ActivityDetailScreen> {
   late RunSummaryEntity _currentRun;
   bool _showPhoto = false;
+  bool _isExportingGpx = false;
 
   @override
   void initState() {
@@ -50,13 +61,14 @@ class _ActivityDetailScreenState extends ConsumerState<ActivityDetailScreen> {
     }
   }
 
-  String _formatDateTime(DateTime dt) {
+  String _formatDateTime(DateTime rawDt) {
+    final dt = rawDt.toLocal();
     const months = [
       'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
     ];
     const days = [
-      'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'
+      'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday',
     ];
     final dayName = days[dt.weekday - 1];
     final month = months[dt.month - 1];
@@ -66,14 +78,181 @@ class _ActivityDetailScreenState extends ConsumerState<ActivityDetailScreen> {
     return '$dayName, $month ${dt.day}, ${dt.year} at $hour:$minute $ampm';
   }
 
-  List<BreadcrumbPoint> get _effectiveBreadcrumbs => _currentRun.effectiveBreadcrumbs;
+  List<BreadcrumbPoint> get _effectiveBreadcrumbs =>
+      _currentRun.effectiveBreadcrumbs;
 
-  void _shareActivity() {
+  double? get _averageGapSecondsPerKm {
+    final gapValues = _currentRun.splits
+        .map((s) => s.gapSecondsPerKm)
+        .whereType<double>()
+        .where((g) => g.isFinite && g > 0)
+        .toList();
+    if (gapValues.isEmpty) return null;
+    final sum = gapValues.fold<double>(0.0, (a, b) => a + b);
+    return sum / gapValues.length;
+  }
+
+  String? _formatBodyFeel(String? feel) => switch (feel) {
+        'good' => 'Felt Good',
+        'sore' => 'Sore or Heavy',
+        'pain' => 'Sharp Pain',
+        _ => null,
+      };
+
+  void _sharePhotoCard() {
     StravaShareDialog.show(
       context,
       run: _currentRun,
       runnerName: widget.runnerName,
       initialImageBytes: _currentRun.imageBytes,
+    );
+  }
+
+  Future<void> _showReceiptShareModal() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppColors.surfaceElevated,
+      shape: const RoundedRectangleBorder(
+        borderRadius:
+            BorderRadius.vertical(top: Radius.circular(AppSpacing.radiusXl)),
+      ),
+      builder: (_) => _ReceiptSharePreviewSheet(summary: _currentRun),
+    );
+  }
+
+  Future<void> _exportGpx() async {
+    if (_isExportingGpx) return;
+    setState(() => _isExportingGpx = true);
+    try {
+      final xml = GpxExporter.toGpxXml(_currentRun);
+      final bytes = Uint8List.fromList(utf8.encode(xml));
+      final shortId = _currentRun.runId.length >= 8
+          ? _currentRun.runId.substring(0, 8)
+          : _currentRun.runId;
+      final fileName = 'blee_run_$shortId.gpx';
+
+      await saveFileBytesLocally(
+        bytes: bytes,
+        fileName: fileName,
+        mimeType: 'application/gpx+xml',
+      );
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: AppColors.surfaceElevated,
+            behavior: SnackBarBehavior.floating,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
+              side: const BorderSide(color: AppColors.primary, width: 1.5),
+            ),
+            content: Row(
+              children: [
+                const Icon(
+                  Icons.check_circle_rounded,
+                  color: AppColors.primary,
+                  size: 20,
+                ),
+                const SizedBox(width: AppSpacing.sm),
+                Expanded(
+                  child: Text(
+                    kIsWeb
+                        ? 'GPX file downloaded ($fileName)'
+                        : 'GPX exported to device ($fileName)',
+                    style: const TextStyle(
+                      color: AppColors.textPrimary,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 13,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      }
+    } catch (e, st) {
+      AppCrashReporter.recordError(e, st, reason: 'activity_detail_export_gpx');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Unable to export GPX file. Please try again.'),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isExportingGpx = false);
+    }
+  }
+
+  void _confirmDeleteActivity() {
+    showDialog<void>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        backgroundColor: AppColors.surfaceElevated,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppSpacing.radiusLg),
+          side: const BorderSide(color: AppColors.surfaceBorder),
+        ),
+        title: const Text(
+          'Delete Activity?',
+          style: TextStyle(
+            color: AppColors.textPrimary,
+            fontWeight: FontWeight.w900,
+            fontSize: 18,
+          ),
+        ),
+        content: const Text(
+          'This run and its GPS telemetry will be permanently removed from your history.',
+          style: TextStyle(
+            color: AppColors.textSecondary,
+            fontSize: 14,
+          ),
+        ),
+        actions: [
+          TextButton(
+            style: TextButton.styleFrom(
+              minimumSize: const Size(112, AppSpacing.minTouchTarget),
+            ),
+            onPressed: () => Navigator.of(dialogCtx).pop(),
+            child: const Text(
+              'CANCEL',
+              style: TextStyle(
+                color: AppColors.textSecondary,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.dangerFill,
+              foregroundColor: Colors.white,
+              minimumSize: const Size(112, AppSpacing.minTouchTarget),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(AppSpacing.radiusSm),
+              ),
+            ),
+            onPressed: () {
+              Navigator.of(dialogCtx).pop();
+              ref
+                  .read(runHistoryNotifierProvider.notifier)
+                  .removeRun(_currentRun.runId);
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('Activity deleted'),
+                  duration: Duration(seconds: 2),
+                ),
+              );
+              _handleBack();
+            },
+            child: const Text(
+              'DELETE',
+              style: TextStyle(fontWeight: FontWeight.w800),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -83,7 +262,8 @@ class _ActivityDetailScreenState extends ConsumerState<ActivityDetailScreen> {
       isScrollControlled: true,
       backgroundColor: AppColors.surfaceElevated,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(AppSpacing.radiusXl)),
+        borderRadius:
+            BorderRadius.vertical(top: Radius.circular(AppSpacing.radiusXl)),
       ),
       builder: (_) => _EditActivitySheet(
         run: _currentRun,
@@ -104,7 +284,7 @@ class _ActivityDetailScreenState extends ConsumerState<ActivityDetailScreen> {
     final tierLabel = profile?.tierLabel ?? 'PACER';
     final tierColor = switch (profile?.tier ?? 'pacer') {
       'strider' => AppColors.primary,
-      'elite' => AppColors.safetyOrange,
+      'elite' => AppColors.safetyOrangeText,
       _ => AppColors.electricCobaltText,
     };
 
@@ -114,6 +294,10 @@ class _ActivityDetailScreenState extends ConsumerState<ActivityDetailScreen> {
     final hasValidDistance = run.distanceKm > 0.01;
     final formattedPace =
         hasValidDistance ? GeoMath.formatPace(run.avgPaceSecondsPerKm) : '--:--';
+    final effectiveMovingSec =
+        run.movingSeconds > 0 ? run.movingSeconds : run.durationSeconds;
+    final avgGap = _averageGapSecondsPerKm;
+    final bodyFeelLabel = _formatBodyFeel(run.bodyFeel);
 
     return Scaffold(
       backgroundColor: AppColors.surfaceBackground,
@@ -141,14 +325,22 @@ class _ActivityDetailScreenState extends ConsumerState<ActivityDetailScreen> {
         ),
         actions: [
           IconButton(
-            icon: const Icon(Icons.edit_rounded, color: AppColors.textPrimary, size: 20),
+            icon: const Icon(
+              Icons.edit_rounded,
+              color: AppColors.textPrimary,
+              size: 20,
+            ),
             onPressed: _showEditDialog,
-            tooltip: 'Edit Title & Photo',
+            tooltip: 'Edit Activity',
           ),
           IconButton(
-            icon: const Icon(Icons.ios_share_rounded, color: AppColors.textPrimary, size: 22),
-            onPressed: _shareActivity,
-            tooltip: 'Share Workout Graphic',
+            icon: const Icon(
+              Icons.ios_share_rounded,
+              color: AppColors.textPrimary,
+              size: 22,
+            ),
+            onPressed: _showReceiptShareModal,
+            tooltip: 'Share Run Receipt',
           ),
           const SizedBox(width: AppSpacing.xs),
         ],
@@ -212,8 +404,11 @@ class _ActivityDetailScreenState extends ConsumerState<ActivityDetailScreen> {
                                   ),
                                   decoration: BoxDecoration(
                                     color: tierColor.withValues(alpha: 0.15),
-                                    borderRadius: BorderRadius.circular(AppSpacing.radiusSm),
-                                    border: Border.all(color: tierColor.withValues(alpha: 0.4)),
+                                    borderRadius:
+                                        BorderRadius.circular(AppSpacing.radiusSm),
+                                    border: Border.all(
+                                      color: tierColor.withValues(alpha: 0.4),
+                                    ),
                                   ),
                                   child: Text(
                                     tierLabel,
@@ -249,7 +444,7 @@ class _ActivityDetailScreenState extends ConsumerState<ActivityDetailScreen> {
                                     run.displayLocation,
                                     style: AppTypography.caption.copyWith(
                                       color: AppColors.textSecondary,
-                                      fontSize: 11,
+                                      fontSize: 12,
                                     ),
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
@@ -280,13 +475,14 @@ class _ActivityDetailScreenState extends ConsumerState<ActivityDetailScreen> {
 
             const SizedBox(height: AppSpacing.md),
 
-            // ── Hero Route Map or Workout Photo (Toggleable) ───────────────────
+            // ── Hero Route Map, Workout Photo, or Clean Empty Route State ──────
             Stack(
               children: [
                 Container(
                   height: 280,
                   width: double.infinity,
                   decoration: BoxDecoration(
+                    color: AppColors.surfaceBase,
                     borderRadius: BorderRadius.circular(AppSpacing.radiusXl),
                     border: Border.all(color: AppColors.surfaceBorderLight),
                     boxShadow: [
@@ -304,12 +500,26 @@ class _ActivityDetailScreenState extends ConsumerState<ActivityDetailScreen> {
                           fit: BoxFit.cover,
                           width: double.infinity,
                           height: double.infinity,
+                          errorBuilder: (context, error, stackTrace) {
+                            return const _EmptyMediaPlaceholder(
+                              icon: Icons.broken_image_outlined,
+                              title: 'Photo unavailable',
+                              subtitle: 'Unable to display the attached photo.',
+                            );
+                          },
                         )
-                      : StravaRunMap(
-                          breadcrumbs: breadcrumbs,
-                          isInteractive: true,
-                          showLivePuck: false,
-                        ),
+                      : breadcrumbs.isNotEmpty
+                          ? StravaRunMap(
+                              breadcrumbs: breadcrumbs,
+                              isInteractive: true,
+                              showLivePuck: false,
+                            )
+                          : const _EmptyMediaPlaceholder(
+                              icon: Icons.route_rounded,
+                              title: 'No GPS Route Recorded',
+                              subtitle:
+                                  'Indoor run or GPS signal unavailable — your time, pace, and effort are saved safely.',
+                            ),
                 ),
                 if (_currentRun.hasImage && _currentRun.imageBytes != null)
                   Positioned(
@@ -344,7 +554,7 @@ class _ActivityDetailScreenState extends ConsumerState<ActivityDetailScreen> {
 
             const SizedBox(height: AppSpacing.md),
 
-            // ── 3-Hero Metrics Card ────────────────────────────────────────────
+            // ── 3-Hero Metrics Card (Moving Time as primary duration) ──────────
             Container(
               padding: const EdgeInsets.symmetric(
                 vertical: AppSpacing.lg,
@@ -360,7 +570,9 @@ class _ActivityDetailScreenState extends ConsumerState<ActivityDetailScreen> {
                 children: [
                   Expanded(
                     child: _HeroMetric(
-                      value: hasValidDistance ? run.distanceKm.toStringAsFixed(2) : '0.00',
+                      value: hasValidDistance
+                          ? run.distanceKm.toStringAsFixed(2)
+                          : '0.00',
                       unit: 'km',
                       label: 'DISTANCE',
                     ),
@@ -376,9 +588,9 @@ class _ActivityDetailScreenState extends ConsumerState<ActivityDetailScreen> {
                   Container(width: 1, height: 44, color: AppColors.surfaceBorder),
                   Expanded(
                     child: _HeroMetric(
-                      value: GeoMath.formatDuration(run.durationSeconds),
+                      value: GeoMath.formatDuration(effectiveMovingSec),
                       unit: '',
-                      label: 'TIME',
+                      label: 'MOVING TIME',
                     ),
                   ),
                 ],
@@ -421,7 +633,10 @@ class _ActivityDetailScreenState extends ConsumerState<ActivityDetailScreen> {
                       ),
                     ],
                   ),
-                  const Divider(color: AppColors.surfaceBorder, height: AppSpacing.xl),
+                  const Divider(
+                    color: AppColors.surfaceBorder,
+                    height: AppSpacing.xl,
+                  ),
                   Row(
                     children: [
                       Expanded(
@@ -435,6 +650,21 @@ class _ActivityDetailScreenState extends ConsumerState<ActivityDetailScreen> {
                       ),
                       Expanded(
                         child: _StatTile(
+                          icon: Icons.directions_walk_rounded,
+                          label: 'TOTAL STEPS',
+                          value: run.totalSteps > 0 ? '${run.totalSteps}' : '--',
+                        ),
+                      ),
+                    ],
+                  ),
+                  const Divider(
+                    color: AppColors.surfaceBorder,
+                    height: AppSpacing.xl,
+                  ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _StatTile(
                           icon: Icons.bolt_rounded,
                           label: 'PEAK KM PACE',
                           value: hasValidDistance &&
@@ -444,20 +674,23 @@ class _ActivityDetailScreenState extends ConsumerState<ActivityDetailScreen> {
                               : '--:--',
                         ),
                       ),
-                    ],
-                  ),
-                  const Divider(color: AppColors.surfaceBorder, height: AppSpacing.xl),
-                  Row(
-                    children: [
                       Expanded(
                         child: _StatTile(
-                          icon: Icons.timer_rounded,
-                          label: 'MOVING TIME',
-                          value: GeoMath.formatDuration(
-                            run.movingSeconds > 0 ? run.movingSeconds : run.durationSeconds,
-                          ),
+                          icon: Icons.trending_up_rounded,
+                          label: 'GRADE-ADJ. PACE',
+                          value: avgGap != null
+                              ? '${GeoMath.formatPace(avgGap)} /km'
+                              : '--:--',
                         ),
                       ),
+                    ],
+                  ),
+                  const Divider(
+                    color: AppColors.surfaceBorder,
+                    height: AppSpacing.xl,
+                  ),
+                  Row(
+                    children: [
                       Expanded(
                         child: _StatTile(
                           icon: Icons.hourglass_bottom_rounded,
@@ -465,8 +698,26 @@ class _ActivityDetailScreenState extends ConsumerState<ActivityDetailScreen> {
                           value: GeoMath.formatDuration(run.durationSeconds),
                         ),
                       ),
+                      Expanded(
+                        child: _StatTile(
+                          icon: Icons.monitor_heart_outlined,
+                          label: 'EFFORT (RPE)',
+                          value: run.rpe != null ? '${run.rpe} / 10' : 'Not set',
+                        ),
+                      ),
                     ],
                   ),
+                  if (bodyFeelLabel != null) ...[
+                    const Divider(
+                      color: AppColors.surfaceBorder,
+                      height: AppSpacing.xl,
+                    ),
+                    _StatTile(
+                      icon: Icons.health_and_safety_outlined,
+                      label: 'BODY CHECK',
+                      value: bodyFeelLabel,
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -478,7 +729,7 @@ class _ActivityDetailScreenState extends ConsumerState<ActivityDetailScreen> {
 
             const SizedBox(height: AppSpacing.xl),
 
-            // ── Primary Action Buttons ──────────────────────────────────────────
+            // ── Sharing, Export & Management Actions ──────────────────────────
             SizedBox(
               width: double.infinity,
               child: ElevatedButton.icon(
@@ -492,24 +743,49 @@ class _ActivityDetailScreenState extends ConsumerState<ActivityDetailScreen> {
                   ),
                   elevation: 4,
                 ),
-                icon: const Icon(Icons.share_rounded, size: 20),
+                icon: const Icon(Icons.receipt_long_rounded, size: 20),
                 label: const Text(
-                  'SHARE WORKOUT',
+                  'SHARE RUN RECEIPT',
                   style: TextStyle(
                     fontWeight: FontWeight.w800,
                     fontSize: 14,
                     letterSpacing: 0.5,
                   ),
                 ),
-                onPressed: _shareActivity,
+                onPressed: _showReceiptShareModal,
               ),
             ),
             const SizedBox(height: AppSpacing.sm),
             SizedBox(
               width: double.infinity,
-              child: OutlinedButton(
+              child: OutlinedButton.icon(
                 style: OutlinedButton.styleFrom(
-                  foregroundColor: AppColors.textSecondary,
+                  foregroundColor: AppColors.textPrimary,
+                  side: const BorderSide(color: AppColors.surfaceBorderLight),
+                  minimumSize: const Size.fromHeight(AppSpacing.minTouchTarget),
+                  padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
+                  ),
+                ),
+                icon: const Icon(Icons.photo_filter_rounded, size: 20),
+                label: const Text(
+                  'SHARE PHOTO CARD',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13,
+                    letterSpacing: 0.5,
+                  ),
+                ),
+                onPressed: _sharePhotoCard,
+              ),
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppColors.textPrimary,
                   side: const BorderSide(color: AppColors.surfaceBorder),
                   minimumSize: const Size.fromHeight(AppSpacing.minTouchTarget),
                   padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
@@ -517,9 +793,40 @@ class _ActivityDetailScreenState extends ConsumerState<ActivityDetailScreen> {
                     borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
                   ),
                 ),
-                onPressed: _handleBack,
-                child: const Text(
-                  'BACK TO DASHBOARD',
+                icon: _isExportingGpx
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: AppColors.primary,
+                        ),
+                      )
+                    : const Icon(Icons.download_rounded, size: 20),
+                label: Text(
+                  _isExportingGpx ? 'EXPORTING GPX...' : 'EXPORT GPX',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13,
+                    letterSpacing: 0.5,
+                  ),
+                ),
+                onPressed: _isExportingGpx ? null : _exportGpx,
+              ),
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            SizedBox(
+              width: double.infinity,
+              child: TextButton.icon(
+                style: TextButton.styleFrom(
+                  foregroundColor: AppColors.dangerText,
+                  minimumSize: const Size.fromHeight(AppSpacing.minTouchTarget),
+                  padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
+                ),
+                icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                onPressed: _confirmDeleteActivity,
+                label: const Text(
+                  'DELETE ACTIVITY',
                   style: TextStyle(
                     fontWeight: FontWeight.w700,
                     fontSize: 13,
@@ -536,9 +843,218 @@ class _ActivityDetailScreenState extends ConsumerState<ActivityDetailScreen> {
   }
 }
 
+class _EmptyMediaPlaceholder extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String subtitle;
+
+  const _EmptyMediaPlaceholder({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [AppColors.surfaceHeroStart, AppColors.surfaceBase],
+        ),
+      ),
+      padding: AppSpacing.paddingXl,
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 56,
+              height: 56,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: AppColors.primary.withValues(alpha: 0.14),
+                border: Border.all(
+                  color: AppColors.primary.withValues(alpha: 0.4),
+                ),
+              ),
+              alignment: Alignment.center,
+              child: Icon(icon, color: AppColors.primary, size: 28),
+            ),
+            const SizedBox(height: AppSpacing.md),
+            Text(
+              title,
+              style: AppTypography.titleMedium,
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: AppSpacing.xs),
+            Text(
+              subtitle,
+              style: AppTypography.bodyMedium.copyWith(
+                color: AppColors.textSecondary,
+              ),
+              textAlign: TextAlign.center,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ReceiptSharePreviewSheet extends ConsumerStatefulWidget {
+  final RunSummaryEntity summary;
+
+  const _ReceiptSharePreviewSheet({required this.summary});
+
+  @override
+  ConsumerState<_ReceiptSharePreviewSheet> createState() =>
+      _ReceiptSharePreviewSheetState();
+}
+
+class _ReceiptSharePreviewSheetState
+    extends ConsumerState<_ReceiptSharePreviewSheet> {
+  final ScreenshotController _controller = ScreenshotController();
+  bool _hidePace = false;
+
+  Future<void> _share() async {
+    await ref.read(runReceiptNotifierProvider.notifier).shareReceipt(
+          widget.summary,
+          controller: _controller,
+        );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final receiptState = ref.watch(runReceiptNotifierProvider);
+
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          AppSpacing.md,
+          AppSpacing.md,
+          AppSpacing.md,
+          MediaQuery.of(context).viewInsets.bottom + AppSpacing.lg,
+        ),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    'RUN RECEIPT PREVIEW',
+                    style: AppTypography.sectionHeader,
+                  ),
+                  IconButton(
+                    icon: const Icon(
+                      Icons.close_rounded,
+                      color: AppColors.textSecondary,
+                    ),
+                    tooltip: 'Close',
+                    onPressed: () => Navigator.of(context).pop(),
+                  ),
+                ],
+              ),
+              const SizedBox(height: AppSpacing.xs),
+              RunReceiptWidget(
+                summary: widget.summary,
+                controller: _controller,
+                hidePace: _hidePace,
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              Semantics(
+                toggled: _hidePace,
+                label: 'Hide pace on receipt',
+                child: InkWell(
+                  onTap: () => setState(() => _hidePace = !_hidePace),
+                  borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
+                  child: ConstrainedBox(
+                    constraints:
+                        const BoxConstraints(minHeight: AppSpacing.minTouchTarget),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.xs,
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text(
+                            'Hide pace on receipt',
+                            style: TextStyle(
+                              color: AppColors.textPrimary,
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          Switch(
+                            value: _hidePace,
+                            activeThumbColor: AppColors.primary,
+                            onChanged: (v) => setState(() => _hidePace = v),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              if (receiptState.errorMessage != null) ...[
+                const SizedBox(height: AppSpacing.xs),
+                Text(
+                  receiptState.errorMessage!,
+                  style: AppTypography.caption.copyWith(
+                    color: AppColors.dangerText,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+              ],
+              const SizedBox(height: AppSpacing.sm),
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.primary,
+                  foregroundColor: AppColors.onPrimary,
+                  minimumSize: const Size.fromHeight(AppSpacing.minTouchTarget),
+                  padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
+                  ),
+                ),
+                icon: receiptState.isSharing
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: AppColors.onPrimary,
+                        ),
+                      )
+                    : const Icon(Icons.share_rounded, size: 20),
+                label: Text(
+                  receiptState.isSharing
+                      ? 'PREPARING RECEIPT...'
+                      : 'SHARE RUN RECEIPT',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w900,
+                    fontSize: 14,
+                  ),
+                ),
+                onPressed: receiptState.isSharing ? null : _share,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _EditActivitySheet extends StatefulWidget {
   final RunSummaryEntity run;
-  final void Function(RunSummaryEntity updatedRun, {required bool showPhoto}) onRunUpdated;
+  final void Function(RunSummaryEntity updatedRun, {required bool showPhoto})
+      onRunUpdated;
 
   const _EditActivitySheet({
     required this.run,
@@ -553,6 +1069,8 @@ class _EditActivitySheetState extends State<_EditActivitySheet> {
   late final TextEditingController _titleController;
   final ImagePicker _picker = ImagePicker();
   late RunSummaryEntity _draftRun;
+  int? _draftRpe;
+  String? _draftBodyFeel;
   bool _isPickingPhoto = false;
   String? _errorText;
 
@@ -560,6 +1078,8 @@ class _EditActivitySheetState extends State<_EditActivitySheet> {
   void initState() {
     super.initState();
     _draftRun = widget.run;
+    _draftRpe = widget.run.rpe;
+    _draftBodyFeel = widget.run.bodyFeel;
     _titleController = TextEditingController(text: _draftRun.displayTitle);
   }
 
@@ -569,7 +1089,7 @@ class _EditActivitySheetState extends State<_EditActivitySheet> {
     super.dispose();
   }
 
-  Future<void> _pickPhoto() async {
+  Future<void> _pickPhoto(ImageSource source) async {
     if (_isPickingPhoto) return;
     setState(() {
       _isPickingPhoto = true;
@@ -577,7 +1097,7 @@ class _EditActivitySheetState extends State<_EditActivitySheet> {
     });
     try {
       final xFile = await _picker.pickImage(
-        source: ImageSource.gallery,
+        source: source,
         maxWidth: 1920,
         maxHeight: 1920,
         imageQuality: 90,
@@ -586,9 +1106,10 @@ class _EditActivitySheetState extends State<_EditActivitySheet> {
       if (xFile != null) {
         final bytes = await xFile.readAsBytes();
         if (!mounted) return;
-        final updated = _draftRun.copyWith(imageBytes: bytes);
-        setState(() => _draftRun = updated);
-        widget.onRunUpdated(updated, showPhoto: true);
+        // Keep changes strictly in local draft state until SAVE CHANGES is tapped.
+        setState(() {
+          _draftRun = _draftRun.copyWith(imageBytes: bytes);
+        });
       }
     } catch (e, st) {
       AppCrashReporter.recordError(e, st, reason: 'activity_detail_pick_photo');
@@ -603,133 +1124,247 @@ class _EditActivitySheetState extends State<_EditActivitySheet> {
   }
 
   void _removePhoto() {
-    final updated = _draftRun.copyWith(clearImage: true);
     setState(() {
-      _draftRun = updated;
+      _draftRun = _draftRun.copyWith(clearImage: true);
       _errorText = null;
     });
-    widget.onRunUpdated(updated, showPhoto: false);
   }
 
   void _saveChanges() {
-    final updated = _draftRun.copyWith(title: _titleController.text.trim());
+    final updated = _draftRun.copyWith(
+      title: _titleController.text.trim(),
+      rpe: _draftRpe,
+      bodyFeel: _draftBodyFeel,
+      clearBodyFeel: _draftBodyFeel == null,
+    );
     widget.onRunUpdated(updated, showPhoto: updated.hasImage);
     Navigator.of(context).pop();
   }
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: EdgeInsets.fromLTRB(
-        AppSpacing.lg,
-        AppSpacing.md,
-        AppSpacing.lg,
-        MediaQuery.of(context).viewInsets.bottom + AppSpacing.xl,
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          AppSpacing.lg,
+          AppSpacing.md,
+          AppSpacing.lg,
+          MediaQuery.of(context).viewInsets.bottom + AppSpacing.xl,
+        ),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                'EDIT ACTIVITY',
-                style: TextStyle(
-                  color: AppColors.textPrimary,
-                  fontSize: 16,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 0.8,
-                ),
-              ),
-              IconButton(
-                icon: const Icon(Icons.close_rounded, color: AppColors.textSecondary),
-                tooltip: 'Close',
-                onPressed: () => Navigator.of(context).pop(),
-              ),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.md),
-          TextField(
-            controller: _titleController,
-            maxLength: 80,
-            style: const TextStyle(
-              color: AppColors.textPrimary,
-              fontWeight: FontWeight.w700,
-            ),
-            decoration: InputDecoration(
-              labelText: 'Activity Title',
-              labelStyle: const TextStyle(color: AppColors.textSecondary),
-              filled: true,
-              fillColor: AppColors.surfaceBase,
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
-                borderSide: const BorderSide(color: AppColors.surfaceBorder),
-              ),
-            ),
-          ),
-          if (_errorText != null) ...[
-            const SizedBox(height: AppSpacing.xs),
-            Text(
-              _errorText!,
-              style: AppTypography.caption.copyWith(color: AppColors.dangerText),
-            ),
-          ],
-          const SizedBox(height: AppSpacing.md),
-          Wrap(
-            spacing: AppSpacing.sm,
-            runSpacing: AppSpacing.xs,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.surfaceBase,
-                  foregroundColor: AppColors.primary,
-                  minimumSize: const Size(
-                    AppSpacing.minTouchTarget,
-                    AppSpacing.minTouchTarget,
-                  ),
-                  side: const BorderSide(color: AppColors.surfaceBorder),
-                ),
-                icon: const Icon(Icons.add_a_photo_rounded, size: 18),
-                label: Text(_draftRun.hasImage ? 'Change Photo' : 'Add Photo'),
-                onPressed: _isPickingPhoto ? null : _pickPhoto,
-              ),
-              if (_draftRun.hasImage)
-                TextButton(
-                  style: TextButton.styleFrom(
-                    foregroundColor: AppColors.dangerText,
-                    minimumSize: const Size(
-                      AppSpacing.minTouchTarget,
-                      AppSpacing.minTouchTarget,
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    'EDIT ACTIVITY',
+                    style: TextStyle(
+                      color: AppColors.textPrimary,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.8,
                     ),
                   ),
-                  onPressed: _removePhoto,
-                  child: const Text('Remove Photo'),
+                  IconButton(
+                    icon: const Icon(
+                      Icons.close_rounded,
+                      color: AppColors.textSecondary,
+                    ),
+                    tooltip: 'Close',
+                    onPressed: () => Navigator.of(context).pop(),
+                  ),
+                ],
+              ),
+              const SizedBox(height: AppSpacing.md),
+              TextField(
+                controller: _titleController,
+                maxLength: 80,
+                style: const TextStyle(
+                  color: AppColors.textPrimary,
+                  fontWeight: FontWeight.w700,
                 ),
+                decoration: InputDecoration(
+                  labelText: 'Activity Title',
+                  labelStyle: const TextStyle(color: AppColors.textSecondary),
+                  filled: true,
+                  fillColor: AppColors.surfaceBase,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
+                    borderSide:
+                        const BorderSide(color: AppColors.surfaceBorder),
+                  ),
+                ),
+              ),
+              if (_errorText != null) ...[
+                const SizedBox(height: AppSpacing.xs),
+                Text(
+                  _errorText!,
+                  style: AppTypography.caption
+                      .copyWith(color: AppColors.dangerText),
+                ),
+              ],
+              const SizedBox(height: AppSpacing.sm),
+
+              // ── Photo Draft Controls (Camera / Gallery / Remove) ────────────
+              const Text('WORKOUT PHOTO', style: AppTypography.sectionHeader),
+              const SizedBox(height: AppSpacing.xs),
+              Wrap(
+                spacing: AppSpacing.sm,
+                runSpacing: AppSpacing.xs,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.surfaceBase,
+                      foregroundColor: AppColors.primary,
+                      minimumSize: const Size(
+                        AppSpacing.minTouchTarget,
+                        AppSpacing.minTouchTarget,
+                      ),
+                      side: const BorderSide(color: AppColors.surfaceBorder),
+                    ),
+                    icon: const Icon(Icons.photo_library_rounded, size: 18),
+                    label: Text(
+                      _draftRun.hasImage ? 'Gallery' : 'Choose Photo',
+                    ),
+                    onPressed: _isPickingPhoto
+                        ? null
+                        : () => _pickPhoto(ImageSource.gallery),
+                  ),
+                  if (!kIsWeb)
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.surfaceBase,
+                        foregroundColor: AppColors.textPrimary,
+                        minimumSize: const Size(
+                          AppSpacing.minTouchTarget,
+                          AppSpacing.minTouchTarget,
+                        ),
+                        side: const BorderSide(color: AppColors.surfaceBorder),
+                      ),
+                      icon: const Icon(Icons.camera_alt_rounded, size: 18),
+                      label: const Text('Camera'),
+                      onPressed: _isPickingPhoto
+                          ? null
+                          : () => _pickPhoto(ImageSource.camera),
+                    ),
+                  if (_draftRun.hasImage)
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        foregroundColor: AppColors.dangerText,
+                        minimumSize: const Size(
+                          AppSpacing.minTouchTarget,
+                          AppSpacing.minTouchTarget,
+                        ),
+                      ),
+                      onPressed: _removePhoto,
+                      child: const Text('Remove Photo'),
+                    ),
+                ],
+              ),
+
+              const SizedBox(height: AppSpacing.md),
+
+              // ── RPE Draft Slider ─────────────────────────────────────────────
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text('EFFORT (RPE)', style: AppTypography.sectionHeader),
+                  Text(
+                    _draftRpe != null ? '$_draftRpe / 10' : 'Not set',
+                    style: const TextStyle(
+                      color: AppColors.primary,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w800,
+                      fontFeatures: [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
+              ),
+              Slider(
+                min: 1,
+                max: 10,
+                divisions: 9,
+                value: (_draftRpe ?? 5).toDouble(),
+                activeColor: _draftRpe != null
+                    ? AppColors.primary
+                    : AppColors.surfaceBorderLight,
+                inactiveColor: AppColors.surfaceBorder,
+                label: _draftRpe != null ? 'RPE $_draftRpe / 10' : 'Tap to rate',
+                onChanged: (v) {
+                  HapticFeedback.selectionClick();
+                  setState(() => _draftRpe = v.round());
+                },
+              ),
+
+              const SizedBox(height: AppSpacing.xs),
+
+              // ── Body Check Draft Chips ───────────────────────────────────────
+              const Text('BODY CHECK', style: AppTypography.sectionHeader),
+              const SizedBox(height: AppSpacing.xs),
+              Wrap(
+                spacing: AppSpacing.xs,
+                runSpacing: AppSpacing.xs,
+                children: [
+                  for (final option in const [
+                    ('good', 'Felt Good', AppColors.success),
+                    ('sore', 'Sore or Heavy', AppColors.warning),
+                    ('pain', 'Sharp Pain', AppColors.safetyOrangeText),
+                  ])
+                    ChoiceChip(
+                      label: Text(option.$2),
+                      selected: _draftBodyFeel == option.$1,
+                      selectedColor: option.$3.withValues(alpha: 0.2),
+                      backgroundColor: AppColors.surfaceBase,
+                      side: BorderSide(
+                        color: _draftBodyFeel == option.$1
+                            ? option.$3
+                            : AppColors.surfaceBorder,
+                      ),
+                      labelStyle: TextStyle(
+                        color: _draftBodyFeel == option.$1
+                            ? option.$3
+                            : AppColors.textPrimary,
+                        fontWeight: FontWeight.w700,
+                      ),
+                      onSelected: (selected) {
+                        HapticFeedback.selectionClick();
+                        setState(() {
+                          _draftBodyFeel = selected ? option.$1 : null;
+                        });
+                      },
+                    ),
+                ],
+              ),
+
+              const SizedBox(height: AppSpacing.lg),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.primary,
+                    foregroundColor: AppColors.onPrimary,
+                    minimumSize:
+                        const Size.fromHeight(AppSpacing.minTouchTarget),
+                    padding:
+                        const EdgeInsets.symmetric(vertical: AppSpacing.md),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
+                    ),
+                  ),
+                  onPressed: _saveChanges,
+                  child: const Text(
+                    'SAVE CHANGES',
+                    style: TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                ),
+              ),
             ],
           ),
-          const SizedBox(height: AppSpacing.lg),
-          SizedBox(
-            width: double.infinity,
-            child: ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.primary,
-                foregroundColor: AppColors.onPrimary,
-                minimumSize: const Size.fromHeight(AppSpacing.minTouchTarget),
-                padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
-                ),
-              ),
-              onPressed: _saveChanges,
-              child: const Text(
-                'SAVE CHANGES',
-                style: TextStyle(fontWeight: FontWeight.w800),
-              ),
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -786,9 +1421,9 @@ class _HeroMetric extends StatelessWidget {
           label,
           style: const TextStyle(
             color: AppColors.textSecondary,
-            fontSize: 11,
+            fontSize: 12,
             fontWeight: FontWeight.w800,
-            letterSpacing: 0.8,
+            letterSpacing: 0.6,
           ),
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
@@ -823,9 +1458,9 @@ class _StatTile extends StatelessWidget {
                 label,
                 style: const TextStyle(
                   color: AppColors.textSecondary,
-                  fontSize: 10,
+                  fontSize: 11,
                   fontWeight: FontWeight.w800,
-                  letterSpacing: 0.8,
+                  letterSpacing: 0.7,
                 ),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
@@ -859,6 +1494,17 @@ class _SplitsSection extends StatelessWidget {
   Widget build(BuildContext context) {
     final splits = run.splits;
 
+    // Normalize split bars relative to [fastestPace, slowestPace] scaled to [0.35, 1.0].
+    double? fastestPace;
+    double? slowestPace;
+    for (final s in splits) {
+      final p = s.paceSecondsPerKm;
+      if (p.isFinite && p > 0) {
+        if (fastestPace == null || p < fastestPace) fastestPace = p;
+        if (slowestPace == null || p > slowestPace) slowestPace = p;
+      }
+    }
+
     return Container(
       padding: AppSpacing.paddingMd,
       decoration: BoxDecoration(
@@ -881,7 +1527,7 @@ class _SplitsSection extends StatelessWidget {
                   'PACE',
                   style: TextStyle(
                     color: AppColors.textSecondary,
-                    fontSize: 11,
+                    fontSize: 12,
                     fontWeight: FontWeight.w700,
                   ),
                 ),
@@ -890,16 +1536,30 @@ class _SplitsSection extends StatelessWidget {
           const SizedBox(height: AppSpacing.sm),
           if (splits.isNotEmpty)
             ...splits.map((split) {
-              final rawRatio = split.paceSecondsPerKm > 0
-                  ? 600.0 / split.paceSecondsPerKm
-                  : 0.0;
-              final barValue = rawRatio.isFinite ? rawRatio.clamp(0.0, 1.0) : 0.0;
+              double barValue = 0.0;
+              if (split.paceSecondsPerKm.isFinite &&
+                  split.paceSecondsPerKm > 0 &&
+                  fastestPace != null &&
+                  slowestPace != null) {
+                final range = slowestPace - fastestPace;
+                if (range <= 0.001) {
+                  barValue = 0.85;
+                } else {
+                  final normalized =
+                      (slowestPace - split.paceSecondsPerKm) / range;
+                  barValue = (0.35 + normalized * 0.65).clamp(0.35, 1.0);
+                }
+              }
+
+              final isFasterOrAvg = run.avgPaceSecondsPerKm > 0 &&
+                  split.paceSecondsPerKm <= run.avgPaceSecondsPerKm;
+
               return Padding(
                 padding: const EdgeInsets.symmetric(vertical: 6),
                 child: Row(
                   children: [
                     SizedBox(
-                      width: 48,
+                      width: 52,
                       child: Text(
                         'KM ${split.kilometer}',
                         style: const TextStyle(
@@ -913,14 +1573,14 @@ class _SplitsSection extends StatelessWidget {
                     const SizedBox(width: AppSpacing.sm),
                     Expanded(
                       child: ClipRRect(
-                        borderRadius: BorderRadius.circular(3),
+                        borderRadius: BorderRadius.circular(4),
                         child: LinearProgressIndicator(
                           value: barValue,
                           backgroundColor: AppColors.surfaceElevated,
                           valueColor: AlwaysStoppedAnimation<Color>(
-                            split.paceSecondsPerKm <= run.avgPaceSecondsPerKm
+                            isFasterOrAvg
                                 ? AppColors.primary
-                                : AppColors.surfaceBorderLight,
+                                : AppColors.electricCobaltText,
                           ),
                           minHeight: 8,
                         ),
@@ -945,7 +1605,8 @@ class _SplitsSection extends StatelessWidget {
               padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
               child: Text(
                 'Split breakdown unavailable for this run',
-                style: AppTypography.caption.copyWith(color: AppColors.textSecondary),
+                style: AppTypography.caption
+                    .copyWith(color: AppColors.textSecondary),
               ),
             ),
         ],

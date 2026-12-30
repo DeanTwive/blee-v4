@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:blee/features/home/domain/clubs_provider.dart';
 import 'package:blee/features/home/domain/community_events_provider.dart';
 import 'package:blee/features/tracking/domain/run_history_provider.dart';
@@ -7,20 +8,25 @@ import 'package:blee/features/tracking/domain/run_summary_entity.dart';
 import 'package:blee/features/tracking/domain/tracking_preferences_provider.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+  });
+
   group('RunHistoryNotifier Tests', () {
-    test('Initializes with seed run and computes mileage correctly', () {
+    test('Initializes empty with zero mileage', () {
       final container = ProviderContainer();
       addTearDown(container.dispose);
 
       final state = container.read(runHistoryNotifierProvider);
-      expect(state.runs.length, 1);
-      expect(state.runs.first.distanceKm, 5.2);
-      expect(state.weeklyDistanceKm, 5.2);
-      expect(state.totalDistanceKm, 5.2);
-      expect(state.weeklyRunsCount, 1);
+      expect(state.runs, isEmpty);
+      expect(state.weeklyDistanceKm, 0.0);
+      expect(state.totalDistanceKm, 0.0);
+      expect(state.weeklyRunsCount, 0);
     });
 
-    test('addRun updates mileage and run counts reactively', () {
+    test('addRun updates mileage and run counts reactively', () async {
       final container = ProviderContainer();
       addTearDown(container.dispose);
 
@@ -41,10 +47,11 @@ void main() {
       container.read(runHistoryNotifierProvider.notifier).addRun(newRun);
 
       final state = container.read(runHistoryNotifierProvider);
-      expect(state.runs.length, 2);
+      expect(state.runs.length, 1);
       expect(state.runs.first.runId, 'test_run_2');
-      expect(state.weeklyDistanceKm, 10.0); // 5.2 + 4.8
-      expect(state.weeklyRunsCount, 2);
+      expect(state.weeklyDistanceKm, closeTo(4.8, 0.001));
+      expect(state.totalDistanceKm, closeTo(4.8, 0.001));
+      expect(state.weeklyRunsCount, 1);
     });
   });
 

@@ -53,7 +53,7 @@ void main() {
 
     await tester.tap(find.text('Card'));
     await tester.pump();
-    expect(find.text('BLEE TRACKER'), findsOneWidget);
+    expect(find.text('blee.run'), findsOneWidget);
 
     await tester.tap(find.text('Banner'));
     await tester.pump();

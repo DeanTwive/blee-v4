@@ -66,6 +66,20 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Please enter an email'), findsOneWidget);
+      expect(find.text('Please enter your password'), findsOneWidget);
+
+      // Short password validation
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Email Address'),
+        'runner@blee.run',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Password'),
+        '123',
+      );
+      await tester.tap(submitBtn);
+      await tester.pumpAndSettle();
+
       expect(find.text('Password must be at least 6 characters'), findsOneWidget);
     });
   });

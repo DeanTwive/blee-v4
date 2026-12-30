@@ -312,6 +312,97 @@ void main() {
 
       final stepDown = GpsFilter.dampPaceChange(targetPace: 400.0, currentDisplayedPace: 480.0, maxStepPerSecond: 4.0);
       expect(stepDown, equals(476.0)); // 480 -> 476, NOT jumping straight to 400
+
+      // When targetPace is 0 (paused/stopped), returns 0.0 immediately instead of counting faster!
+      expect(GpsFilter.dampPaceChange(targetPace: 0.0, currentDisplayedPace: 360.0), equals(0.0));
+      expect(GpsFilter.dampPaceChange(targetPace: double.nan, currentDisplayedPace: 360.0), equals(0.0));
+    });
+
+    test('validateFix rejects NaN, Infinity, and Null Island (0, 0)', () {
+      expect(
+        GpsFilter.validateFix(latitude: double.nan, longitude: 121.05, accuracy: 5.0).isAccepted,
+        isFalse,
+      );
+      expect(
+        GpsFilter.validateFix(latitude: 14.55, longitude: double.infinity, accuracy: 5.0).isAccepted,
+        isFalse,
+      );
+      expect(
+        GpsFilter.validateFix(latitude: 0.0, longitude: 0.0, accuracy: 5.0).isAccepted,
+        isFalse,
+      );
+    });
+
+    test('calculateAcsmKcalBurnPerSecond transitions smoothly across 5.5-8.0 km/h with no 80% jump', () {
+      final at79 = GpsFilter.calculateAcsmKcalBurnPerSecond(
+        speedMps: 7.9 / 3.6,
+        gradientFraction: 0.0,
+        runnerWeightKg: 70.0,
+      );
+      final at81 = GpsFilter.calculateAcsmKcalBurnPerSecond(
+        speedMps: 8.1 / 3.6,
+        gradientFraction: 0.0,
+        runnerWeightKg: 70.0,
+      );
+      // Ratio across 7.9 -> 8.1 km/h should be tiny (~1.03x), NOT ~1.80x!
+      expect(at81 / at79, lessThan(1.10));
+      expect(at81, greaterThan(at79));
+    });
+
+    test('decimatePolyline preserves out-and-back routes instead of collapsing to 2 points', () {
+      final now = DateTime(2026, 10, 1, 6, 0, 0);
+      final outAndBack = <BreadcrumbPoint>[
+        for (int i = 0; i <= 30; i++)
+          BreadcrumbPoint(
+            runId: 'oab',
+            latitude: 14.550 + i * 0.0003,
+            longitude: 121.050,
+            accuracy: 5,
+            timestamp: now.add(Duration(seconds: i * 4)),
+          ),
+        for (int i = 29; i >= 0; i--)
+          BreadcrumbPoint(
+            runId: 'oab',
+            latitude: 14.550 + i * 0.0003,
+            longitude: 121.050,
+            accuracy: 5,
+            timestamp: now.add(Duration(seconds: (60 - i) * 4)),
+          ),
+      ];
+      final decimated = GpsFilter.decimatePolyline(outAndBack, epsilonMeters: 2.0);
+      expect(decimated.length, greaterThanOrEqualTo(3));
+      final maxLat = decimated.map((p) => p.latitude).reduce((a, b) => a > b ? a : b);
+      expect(maxLat, closeTo(14.559, 0.0005));
+    });
+
+    test('findPeakKm returns 1-indexed fastest km with realistic pace', () {
+      final now = DateTime(2026, 10, 2, 6, 0, 0);
+      final points = <BreadcrumbPoint>[];
+      // KM 1: ~1000m in 300s (5:00/km)
+      for (int i = 0; i <= 100; i++) {
+        points.add(BreadcrumbPoint(
+          runId: 'pk1',
+          latitude: 14.5500 + i * 0.00009,
+          longitude: 121.0500,
+          accuracy: 5,
+          timestamp: now.add(Duration(seconds: i * 3)),
+        ));
+      }
+      // KM 2: ~1000m in 240s (4:00/km)
+      for (int i = 1; i <= 100; i++) {
+        points.add(BreadcrumbPoint(
+          runId: 'pk1',
+          latitude: 14.5590 + i * 0.00009,
+          longitude: 121.0500,
+          accuracy: 5,
+          timestamp: now.add(Duration(seconds: 300 + (i * 2.4).round())),
+        ));
+      }
+
+      final peak = GpsFilter.findPeakKm(points);
+      expect(peak, isNotNull);
+      expect(peak!.peakKmIndex, equals(2)); // 1-indexed KM 2
+      expect(peak.paceSecondsPerKm, closeTo(240.0, 10.0));
     });
   });
 }

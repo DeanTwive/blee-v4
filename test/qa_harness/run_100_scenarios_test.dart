@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'scenarios_data.dart';
 import 'test_harness_models.dart';
@@ -16,9 +17,9 @@ void main() {
         categories[s.category] = (categories[s.category] ?? 0) + 1;
       }
 
-      print('=== SCENARIO DISTRIBUTION ===');
+      debugPrint('=== SCENARIO DISTRIBUTION ===');
       for (final entry in categories.entries) {
-        print('${entry.key}: ${entry.value} scenarios');
+        debugPrint('${entry.key}: ${entry.value} scenarios');
       }
       expect(categories.length, equals(10));
       for (final count in categories.values) {
@@ -31,9 +32,9 @@ void main() {
       int passCount = 0;
       int failCount = 0;
 
-      print('\n================================================================================');
-      print('STARTING AUTOMATED SIMULATION OF 100 RUNNER SCENARIOS AGAINST CODEBASE');
-      print('================================================================================\n');
+      debugPrint('\n================================================================================');
+      debugPrint('STARTING AUTOMATED SIMULATION OF 100 RUNNER SCENARIOS AGAINST CODEBASE');
+      debugPrint('================================================================================\n');
 
       for (final scenario in scenarios) {
         try {
@@ -41,15 +42,15 @@ void main() {
           results.add(result);
           if (result.passed) {
             passCount++;
-            print('[PASS] ${result.id.padRight(6)} | ${result.category.padRight(16)} | ${result.title}');
+            debugPrint('[PASS] ${result.id.padRight(6)} | ${result.category.padRight(16)} | ${result.title}');
           } else {
             failCount++;
-            print('[FAIL] ${result.id.padRight(6)} | ${result.category.padRight(16)} | ${result.title}');
-            print('       Expected: ${result.expected}');
-            print('       Actual:   ${result.actual}');
+            debugPrint('[FAIL] ${result.id.padRight(6)} | ${result.category.padRight(16)} | ${result.title}');
+            debugPrint('       Expected: ${result.expected}');
+            debugPrint('       Actual:   ${result.actual}');
             if (result.rootCause != null) {
-              print('       Root Cause: ${result.rootCause}');
-              print('       File: ${result.fileAndLine}');
+              debugPrint('       Root Cause: ${result.rootCause}');
+              debugPrint('       File: ${result.fileAndLine}');
             }
           }
         } catch (e, st) {
@@ -64,14 +65,14 @@ void main() {
             rootCause: 'Unhandled exception during scenario execution: $e\n$st',
           );
           results.add(failResult);
-          print('[FAIL] ${scenario.id.padRight(6)} | ${scenario.category.padRight(16)} | ${scenario.title} (EXCEPTION)');
-          print('       Error: $e');
+          debugPrint('[FAIL] ${scenario.id.padRight(6)} | ${scenario.category.padRight(16)} | ${scenario.title} (EXCEPTION)');
+          debugPrint('       Error: $e');
         }
       }
 
-      print('\n================================================================================');
-      print('EXECUTION SUMMARY: TOTAL: ${results.length} | PASSED: $passCount | FAILED: $failCount');
-      print('================================================================================\n');
+      debugPrint('\n================================================================================');
+      debugPrint('EXECUTION SUMMARY: TOTAL: ${results.length} | PASSED: $passCount | FAILED: $failCount');
+      debugPrint('================================================================================\n');
 
       expect(results.length, equals(100));
     });
